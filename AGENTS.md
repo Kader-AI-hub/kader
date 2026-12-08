@@ -2,6 +2,22 @@
 
 This document provides guidelines for AI coding agents working in the Kader repository.
 
+## Development Workflow
+
+Rules for every code change:
+
+- **Inspect the current branch first.** Before doing anything, run `git branch --show-current` and `git status` to see where you are and whether the working tree is clean.
+- **Never add or commit on `main`.** Do not stage, commit, or push changes while on `main`.
+- **Work on a new branch.** Check out a fresh branch from an up-to-date `main` before editing files:
+
+```bash
+git checkout main
+git pull origin main
+git checkout -b <type>/<short-description>
+```
+
+- Commit only on the feature branch, then open a pull request into `main`.
+
 ## Build/Lint/Test Commands
 
 ```bash
