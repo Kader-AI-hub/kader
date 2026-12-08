@@ -271,7 +271,7 @@ The `AgentTool` allows a `PlanningAgent` (Architect) to delegate work to a `ReAc
 Kader supports a modular skill system for domain-specific knowledge and specialized instructions:
 
 - **Skill Structure**: Skills are defined as directories containing `SKILL.md` files with YAML frontmatter
-- **Skill Loading**: Skills are loaded from `~/.kader/skills` (high priority) and `./.kader/` directories
+- **Skill Loading**: Skills are loaded from `~/.kader/skills` and `./.kader/skills` (highest priority), then the cross-harness `~/.agents/skills` and `./.agents/skills` directories
 - **Skill Injection**: Available skills are automatically injected into the system prompt
 - **Skills Tool**: Agents can load skills dynamically using the `skills_tool`
 

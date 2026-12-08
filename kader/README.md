@@ -589,7 +589,8 @@ from kader.tools import SkillsTool
 from kader.agent import BaseAgent
 from kader.providers import OllamaProvider
 
-# Create skills tool (loads from ~/.kader/skills and ./.kader/skills)
+# Create skills tool (loads from ~/.kader/skills, ./.kader/skills,
+# ~/.agents/skills and ./.agents/skills)
 skills_tool = SkillsTool()
 
 # Or specify custom skill directories

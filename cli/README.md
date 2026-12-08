@@ -119,10 +119,14 @@ Kader includes an interactive tool confirmation system that prompts for approval
 
 ## Skills System
 
-Kader supports skills — specialized instructions for specific domains or tasks. Skills are loaded from:
+Kader supports skills — specialized instructions for specific domains or tasks. Skills are loaded from, in priority order:
 
 - `~/.kader/skills/` (user-level skills)
 - `./.kader/skills/` (project-level skills)
+- `~/.agents/skills/` (user-level cross-harness skills)
+- `./.agents/skills/` (project-level cross-harness skills)
+
+The `.agents/skills/` directories follow the cross-harness convention used by tools like the skills CLI, so skills installed there are discovered automatically. Kader directories win on name collisions.
 
 Use `/skills` to list all available skills. Each skill is a directory containing a `SKILL.md` file with YAML frontmatter:
 

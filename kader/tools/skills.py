@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import Any
 
 import frontmatter
+import yaml
+from loguru import logger
 
 from kader.tools.base import BaseTool, ParameterSchema, ToolCategory
 
@@ -14,6 +16,28 @@ class Skill:
     name: str
     description: str
     content: str
+    source: Path | None = None
+
+
+def default_skills_dirs() -> list[Path]:
+    """
+    Get the default skill directories, ordered from highest to lowest priority.
+
+    Kader directories take priority over the cross-harness `.agents`
+    directories (~/.agents/skills, ./.agents/skills) used by tools such as
+    the skills CLI, so `.agents` skills only fill gaps.
+
+    Returns:
+        List of directories to discover skills from.
+    """
+    home = Path.home()
+    cwd = Path.cwd()
+    return [
+        home / ".kader" / "skills",
+        cwd / ".kader" / "skills",
+        home / ".agents" / "skills",
+        cwd / ".agents" / "skills",
+    ]
 
 
 class SkillLoader:
@@ -27,16 +51,15 @@ class SkillLoader:
 
         Args:
             skills_dirs: List of directories to load skills from.
-                        If None, defaults to ~/.kader/skills and ./.kader/
+                        If None, defaults to ~/.kader/skills, ./.kader/skills,
+                        ~/.agents/skills and ./.agents/skills
             priority_dir: Optional directory to check first (higher priority).
                          If provided, this directory is checked before others.
         """
         self._priority_dir = priority_dir
 
         if skills_dirs is None:
-            home_skills = Path.home() / ".kader" / "skills"
-            cwd_skills = Path.cwd() / ".kader" / "skills"
-            skills_dirs = [home_skills, cwd_skills]
+            skills_dirs = default_skills_dirs()
 
         if priority_dir is not None:
             skills_dirs = [priority_dir] + skills_dirs
@@ -54,17 +77,22 @@ class SkillLoader:
             Tuple of (skill_dir, skill_file) if found, None otherwise
         """
         for skills_dir in self.skills_dirs:
-            if not skills_dir.exists():
+            skill_file = skills_dir / name / "SKILL.md"
+            try:
+                if not skills_dir.exists() or not skill_file.exists():
+                    continue
+            except OSError as e:
+                logger.warning(f"Cannot access skills directory {skills_dir}: {e}")
                 continue
-            skill_dir = skills_dir / name
-            skill_file = skill_dir / "SKILL.md"
-            if skill_file.exists():
-                return (skills_dir, skill_file)
+            return (skills_dir, skill_file)
         return None
 
     def load_skill(self, name: str) -> Skill | None:
         """
         Load a skill by name.
+
+        The first matching directory in `skills_dirs` wins, so Kader skills
+        take priority over same-named `.agents` skills.
 
         Args:
             name: Name of the skill to load
@@ -76,22 +104,28 @@ class SkillLoader:
         if result is None:
             return None
 
-        _, skill_file = result
-        parsed = frontmatter.load(str(skill_file))
+        skills_dir, skill_file = result
+        try:
+            parsed = frontmatter.load(str(skill_file))
+        except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as e:
+            logger.warning(f"Failed to read skill '{name}' from {skill_file}: {e}")
+            return None
 
         metadata = parsed.metadata or {}
         return Skill(
             name=str(metadata.get("name", name)),
             description=str(metadata.get("description", "")),
             content=parsed.content,
+            source=skills_dir,
         )
 
     def list_skills(self) -> list[Skill]:
         """
         List all available skills from all directories.
 
-        Skills from ~/.kader/skills take priority over skills
-        with the same name in other directories.
+        Skills from earlier directories take priority over skills with the
+        same name in later directories (~/.kader/skills first, ./.agents/skills
+        last). Skills that cannot be read are skipped.
 
         Returns:
             List of all available skills
@@ -100,11 +134,19 @@ class SkillLoader:
         skills: list[Skill] = []
 
         for skills_dir in self.skills_dirs:
-            if not skills_dir.exists():
+            try:
+                if not skills_dir.exists():
+                    continue
+                entries = sorted(skills_dir.iterdir())
+            except OSError as e:
+                logger.warning(f"Cannot read skills directory {skills_dir}: {e}")
                 continue
 
-            for skill_dir in sorted(skills_dir.iterdir()):
-                if not skill_dir.is_dir():
+            for skill_dir in entries:
+                try:
+                    if not skill_dir.is_dir():
+                        continue
+                except OSError:
                     continue
 
                 name = skill_dir.name
@@ -148,7 +190,8 @@ class SkillsTool(BaseTool[dict[str, Any]]):
 
         Args:
             skills_dirs: Optional list of custom skill directories.
-                        Defaults to ~/.kader/skills and ./.kader/
+                        Defaults to ~/.kader/skills, ./.kader/skills,
+                        ~/.agents/skills and ./.agents/skills
             priority_dir: Optional directory to check first (higher priority).
         """
         self._skill_loader = SkillLoader(skills_dirs, priority_dir)
@@ -201,6 +244,7 @@ class SkillsTool(BaseTool[dict[str, Any]]):
             "name": skill.name,
             "description": skill.description,
             "content": skill.content,
+            "source": str(skill.source) if skill.source else None,
         }
 
     async def aexecute(self, **kwargs: Any) -> dict[str, Any]:

@@ -80,7 +80,8 @@ class PlannerExecutorWorkflow(BaseWorkflow):
             executor_names: Names for executor sub-agents (default: ["executor"]).
             memory_manager_type: Type of memory manager ("sliding_window" or "hierarchical").
             skills_dirs: Optional list of custom skill directories for sub-agents.
-                        If None, uses default directories (~/.kader/skills and ./.kader/).
+                        If None, uses default directories (~/.kader/skills,
+                        ./.kader/skills, ~/.agents/skills and ./.agents/skills).
             priority_dir: Optional directory checked first (higher priority) for skills.
             executor_model_name: Model name for executor sub-agents. If None, uses planner's model.
             executor_provider: Provider for executor sub-agents. If None, uses planner's provider.
