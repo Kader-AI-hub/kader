@@ -45,7 +45,7 @@ from .filesys import (
 from .filesystem import (
     FilesystemBackend,
 )
-from .skills import Skill, SkillLoader, SkillsTool
+from .skills import Skill, SkillLoader, SkillsTool, default_skills_dirs
 from .todo import TodoTool
 from .web import (
     WebFetchTool,
@@ -67,7 +67,8 @@ def get_default_registry(
 
     Args:
         skills_dirs: Optional list of directories to load skills from.
-                    If None, defaults to ~/.kader/skills and ./.kader/
+                    If None, defaults to ~/.kader/skills, ./.kader/skills,
+                    ~/.agents/skills and ./.agents/skills
     """
     registry = ToolRegistry()
 
@@ -156,6 +157,7 @@ __all__ = [
     "SkillsTool",
     "SkillLoader",
     "Skill",
+    "default_skills_dirs",
     # Agent Tool
     "AgentTool",
     # Special Commands

@@ -1137,10 +1137,26 @@ class KaderApp:
 
             if not skills:
                 self.console.print(
-                    "  [dim]No skills found in `~/.kader/skills` "
-                    "or `./.kader/skills`[/dim]"
+                    "  [dim]No skills found in `~/.kader/skills`, `./.kader/skills`, "
+                    "`~/.agents/skills` or `./.agents/skills`[/dim]"
                 )
             else:
+                home = Path.home()
+                cwd = Path.cwd()
+
+                def source_label(path: Path | None) -> str:
+                    """Render a skill source as a short, readable path."""
+                    if path is None:
+                        return ""
+                    try:
+                        return f"~/{path.relative_to(home)}"
+                    except ValueError:
+                        pass
+                    try:
+                        return f"./{path.relative_to(cwd)}"
+                    except ValueError:
+                        return str(path)
+
                 table = Table(
                     title="[kader.cyan]Loaded Skills[/kader.cyan]",
                     border_style="cyan",
@@ -1149,9 +1165,10 @@ class KaderApp:
                 )
                 table.add_column("Name", style="bold white")
                 table.add_column("Description", style="dim")
+                table.add_column("Source", style="dim")
 
                 for s in skills:
-                    table.add_row(s.name, s.description)
+                    table.add_row(s.name, s.description, source_label(s.source))
 
                 self.console.print()
                 self.console.print(table)

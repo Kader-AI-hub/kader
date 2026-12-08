@@ -196,7 +196,8 @@ class AgentTool(BaseTool[str]):
             compression_config: Optional custom compression configuration. If None, uses default rules.
             memory_manager_type: Type of memory manager ("sliding_window" or "hierarchical").
             skills_dirs: Optional list of custom skill directories for sub-agents.
-                        If None, uses default directories (~/.kader/skills and ./.kader/).
+                        If None, uses default directories (~/.kader/skills,
+                        ./.kader/skills, ~/.agents/skills and ./.agents/skills).
             priority_dir: Optional directory checked first (higher priority) for skills.
             custom_system_prompt: Optional custom system prompt to use instead of default ExecutorAgentPrompt.
             callbacks: List of callbacks for agent lifecycle events.

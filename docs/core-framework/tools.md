@@ -194,6 +194,22 @@ skills_tool = SkillsTool(
 result = skills_tool.execute(name="python-expert")
 ```
 
+### Skill Directories
+
+When `skills_dirs` is not provided, skills are discovered from these
+directories, in priority order:
+
+1. `~/.kader/skills/` — user-level Kader skills
+2. `./.kader/skills/` — project-level Kader skills
+3. `~/.agents/skills/` — user-level cross-harness skills
+4. `./.agents/skills/` — project-level cross-harness skills
+
+The `.agents/skills/` directories follow the convention shared with other
+harnesses and tools (for example `npx skills add`), so skills installed there
+are picked up automatically. Kader directories take priority on name
+collisions, and skills with malformed `SKILL.md` files are skipped with a
+warning instead of failing.
+
 ### Skill File Format
 
 ```yaml

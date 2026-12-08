@@ -161,10 +161,16 @@ Kader includes an interactive tool confirmation system that prompts for approval
 
 ## Skills System
 
-Skills are loaded from:
+Skills are loaded from, in priority order:
 
 - `~/.kader/skills/` — User-level skills
 - `./.kader/skills/` — Project-level skills
+- `~/.agents/skills/` — User-level cross-harness skills (skills CLI)
+- `./.agents/skills/` — Project-level cross-harness skills (skills CLI)
+
+Kader directories take priority over `.agents` directories, so skills installed
+with tools such as `npx skills add` or `gh skill install` are picked up
+automatically without overriding your Kader skills.
 
 Use `/skills` to list all available skills.
 
