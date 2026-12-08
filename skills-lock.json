@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "create-pr": {
+      "commit": "9b5c6382de5459fcb7aeb9a8de4aa9bb9a821e9d",
+      "computedHash": "2368574b8da88ea8f5f3d7943212823499571990e64de8f83b4c31162c5d10de",
+      "skillPath": ".agents/skills/create-pr/SKILL.md",
+      "source": "warpdotdev/common-skills",
+      "sourceType": "github"
+    },
+    "git-commit": {
+      "commit": "ddc1b0bf3722e2e08edf8178bf9a53b7b72f3268",
+      "computedHash": "90716f49501831c6c0679509b295495021eae83923d6a39035ce7c2d9cd2e8f2",
+      "skillPath": "skills/git-commit/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
