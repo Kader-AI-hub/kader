@@ -13,6 +13,13 @@
       "skillPath": "skills/git-commit/SKILL.md",
       "source": "github/awesome-copilot",
       "sourceType": "github"
+    },
+    "release": {
+      "commit": "fc1a336b8267e70579af8517d14718e626824e54",
+      "computedHash": "4bf03cd2c0c069b2263e002653f3defe8286dbb3e072acefc13306283d2fdede",
+      "skillPath": "claude/dev-tools/skills/release-python-package/SKILL.md",
+      "source": "sequenzia/agent-alchemy",
+      "sourceType": "github"
     }
   },
   "version": 2
