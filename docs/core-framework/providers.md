@@ -275,3 +275,8 @@ long-context tiers where the provider has them. Models retired on
 2026-12-11 (GPT-5, GPT-5.1, GPT-5.6) were removed from the tables. Use
 `find_pricing(table, model)` for exact-then-prefix lookup.
 
+OpenCode Go is a subscription bundle rather than a per-token endpoint, so it
+has no rate card: usage there is reported at zero cost
+(`openai_compatible.BUNDLE_PROVIDERS`) and never falls through to another
+provider's price for the same model id.
+

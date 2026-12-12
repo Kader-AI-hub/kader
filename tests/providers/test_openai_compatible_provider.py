@@ -9,13 +9,14 @@ from kader.providers.base import (
     Usage,
 )
 from kader.providers.openai_compatible import (
+    BUNDLE_PROVIDERS,
     DEEPSEEK_V4_MODELS,
     GROQ_PRICING,
     MOONSHOT_PRICING,
     OPENAI_PRICING,
-    OPENCODE_GO_PRICING,
     OPENCODE_PRICING,
     OPENROUTER_PRICING,
+    PROVIDER_PRICING,
     ZAI_PRICING,
     OpenAICompatibleProvider,
     OpenAIProviderConfig,
@@ -641,20 +642,24 @@ class TestPricingData:
         assert "kimi-k2.5" in OPENCODE_PRICING
         assert "glm-4.7" in OPENCODE_PRICING
 
-    def test_opencode_go_pricing_exists(self):
-        """Test that OpenCode Go pricing data exists for known models."""
-        assert "glm-5" in OPENCODE_GO_PRICING
-        assert "glm-5.1" in OPENCODE_GO_PRICING
-        assert "kimi-k2.5" in OPENCODE_GO_PRICING
-        assert "kimi-k2.6" in OPENCODE_GO_PRICING
-        assert "mimo-v2.5" in OPENCODE_GO_PRICING
-        assert "mimo-v2.5-pro" in OPENCODE_GO_PRICING
-        assert "minimax-m2.5" in OPENCODE_GO_PRICING
-        assert "minimax-m2.7" in OPENCODE_GO_PRICING
-        assert "qwen3.5-plus" in OPENCODE_GO_PRICING
-        assert "qwen3.6-plus" in OPENCODE_GO_PRICING
-        assert "deepseek-v4-pro" in OPENCODE_GO_PRICING
-        assert "deepseek-v4-flash" in OPENCODE_GO_PRICING
+    def test_opencode_go_is_a_bundle_without_rate_card(self):
+        """OpenCode Go is a subscription bundle: no per-token pricing table."""
+        assert "opencode_go" not in PROVIDER_PRICING
+        assert "opencode_go" in BUNDLE_PROVIDERS
+
+        provider = OpenAICompatibleProvider(
+            model="glm-5.1",
+            provider_config=OpenAIProviderConfig(
+                api_key="test",
+                base_url="https://opencode.ai/zen/go/v1",
+            ),
+        )
+        # Zero cost, and no fall-through to Z.ai's rate card for the same id
+        cost = provider.estimate_cost(
+            Usage(prompt_tokens=1_000_000, completion_tokens=1_000_000)
+        )
+        assert cost.total_cost == 0.0
+        assert provider.get_model_info().pricing is None
 
     def test_groq_pricing_exists(self):
         """Test that Groq pricing data exists for known models."""

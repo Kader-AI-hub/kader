@@ -64,6 +64,11 @@ class OpenAIProviderConfig:
 # OpenCode began enforcing this on 2026-09-06 — see https://github.com/Kader-AI-hub/kader/issues/112
 OPENCODE_SESSION_PROVIDERS = ("opencode", "opencode_go")
 
+# Providers sold as a subscription bundle rather than per token. Usage on
+# these is reported at zero cost: the user pays a flat monthly fee and models
+# draw from an allowance, so there is no per-token rate card to apply.
+BUNDLE_PROVIDERS: tuple[str, ...] = ("opencode_go",)
+
 
 def _generate_session_id() -> str:
     """Generate a stable session id for OpenCode session attribution."""
@@ -758,60 +763,10 @@ GROQ_PRICING: dict[str, ModelPricing] = {
     ),
 }
 
-# Pricing data for OpenCode Go models (per 1M tokens, in USD)
-# Note: OpenCode Go is a flat-rate subscription ($10/month) with usage limits.
-# There is no per-token cost to the user; these models are included in the plan.
-# Source: https://opencode.ai/go
-OPENCODE_GO_PRICING: dict[str, ModelPricing] = {
-    "glm-5": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "glm-5.1": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "kimi-k2.5": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "kimi-k2.6": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "mimo-v2.5": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "mimo-v2.5-pro": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "minimax-m2.5": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "minimax-m2.7": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "qwen3.5-plus": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "qwen3.6-plus": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "deepseek-v4-pro": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-    "deepseek-v4-flash": ModelPricing(
-        input_cost_per_million=0.00,
-        output_cost_per_million=0.00,
-    ),
-}
+# NOTE: OpenCode Go is intentionally absent from this module. It is a
+# subscription bundle (a monthly dollar allowance per model), not a
+# per-token endpoint, so there is no rate card to record here - usage on
+# Go is reported at zero cost. See BUNDLE_PROVIDERS below.
 
 # Combine all pricing data
 PROVIDER_PRICING: dict[str, dict[str, ModelPricing]] = {
@@ -820,7 +775,6 @@ PROVIDER_PRICING: dict[str, dict[str, ModelPricing]] = {
     "zai": ZAI_PRICING,
     "openrouter": OPENROUTER_PRICING,
     "opencode": OPENCODE_PRICING,
-    "opencode_go": OPENCODE_GO_PRICING,
     "groq": GROQ_PRICING,
 }
 
@@ -1478,6 +1432,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
+        # Subscription bundles have no per-token price (and must not fall
+        # through to another provider's rate card for the same model id).
+        if self._detected_provider in BUNDLE_PROVIDERS:
+            return CostInfo(
+                input_cost=0.0,
+                output_cost=0.0,
+                total_cost=0.0,
+                currency="USD",
+            )
+
         # Get pricing for detected provider
         provider_pricing = PROVIDER_PRICING.get(self._detected_provider, {})
         pricing = find_pricing(provider_pricing, self._model)
