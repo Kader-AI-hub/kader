@@ -152,6 +152,8 @@ _DEFAULT_SETTINGS = {
     "callbacks": [],
     "tools": [],
     "subagents": [],
+    "use_persistence": False,
+    "interrupt_before_tool": True,
 }
 
 

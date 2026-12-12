@@ -23,6 +23,8 @@ class TestKaderSettingsDefaults:
         assert settings.sub_agent_provider == "ollama"
         assert settings.main_agent_model == "glm-5:cloud"
         assert settings.sub_agent_model == "glm-5:cloud"
+        assert settings.use_persistence is False
+        assert settings.interrupt_before_tool is True
 
 
 class TestKaderSettingsValidation:
@@ -82,6 +84,41 @@ class TestKaderSettingsSerialisation:
     def test_from_dict_ignores_unknown_keys(self) -> None:
         settings = KaderSettings.from_dict({"unknown-key": "value"})
         assert settings.main_agent_provider == "ollama"
+
+    def test_from_dict_coerces_bool_strings(self) -> None:
+        settings = KaderSettings.from_dict(
+            {"use_persistence": "true", "interrupt_before_tool": "FALSE"}
+        )
+        assert settings.use_persistence is True
+        assert settings.interrupt_before_tool is False
+
+    def test_from_dict_coerces_bool_numbers(self) -> None:
+        settings = KaderSettings.from_dict(
+            {"use_persistence": 1, "interrupt_before_tool": 0}
+        )
+        assert settings.use_persistence is True
+        assert settings.interrupt_before_tool is False
+
+    def test_from_dict_invalid_bool_uses_default(self) -> None:
+        settings = KaderSettings.from_dict(
+            {"use_persistence": None, "interrupt_before_tool": []}
+        )
+        assert settings.use_persistence is False
+        assert settings.interrupt_before_tool is True
+
+    def test_from_dict_missing_runtime_flags_use_defaults(self) -> None:
+        settings = KaderSettings.from_dict({"main-agent-provider": "google"})
+        assert settings.use_persistence is False
+        assert settings.interrupt_before_tool is True
+
+    def test_runtime_flags_round_trip(self, tmp_path: Path) -> None:
+        path = tmp_path / "settings.json"
+        original = KaderSettings(use_persistence=True, interrupt_before_tool=False)
+        save_settings(original, path)
+
+        loaded = load_settings(path)
+        assert loaded.use_persistence is True
+        assert loaded.interrupt_before_tool is False
 
     def test_round_trip(self) -> None:
         original = KaderSettings(
@@ -165,5 +202,7 @@ class TestLoadSaveSettings:
             "callbacks",
             "tools",
             "subagents",
+            "use_persistence",
+            "interrupt_before_tool",
         }
         assert set(data.keys()) == expected_keys

@@ -1,9 +1,11 @@
-"""Kader CLI Settings module.
+"""Kader CLI Settings module (compatibility shim).
 
-Manages persistent user settings stored in ~/.kader/settings.json.
+Settings now live in :mod:`kader.harness.settings`. This module re-exports them
+so existing imports such as ``from cli.settings import load_settings`` keep
+working.
 """
 
-from .settings import (
+from kader.harness.settings import (
     KaderSettings,
     ensure_settings_file,
     get_settings_path,

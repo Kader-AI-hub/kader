@@ -1,10 +1,16 @@
-"""CLI commands package."""
+"""CLI commands package (compatibility shim).
 
-from .base import BaseCommand
-from .connect import ConnectCommand
-from .initialize import InitializeCommand
-from .refresh import RefreshCommand
-from .update import UpdateCommand
+The built-in commands now live in :mod:`kader.harness.commands`.
+"""
+
+from kader.harness.commands import (
+    BaseCommand,
+    ConnectCommand,
+    InitializeCommand,
+    RefreshCommand,
+    UpdateCommand,
+    check_outdated,
+)
 
 __all__ = [
     "BaseCommand",
@@ -12,4 +18,5 @@ __all__ = [
     "InitializeCommand",
     "RefreshCommand",
     "UpdateCommand",
+    "check_outdated",
 ]
