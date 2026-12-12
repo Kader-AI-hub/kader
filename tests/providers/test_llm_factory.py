@@ -95,11 +95,17 @@ class TestParseModelName:
 
 
 class TestAgenticModelsText:
-    """Test cases for the harness model listing."""
+    """The agentic registry stays implicit in user-facing listings."""
 
-    def test_models_text_includes_agentic_section(self):
+    def test_models_text_lists_models_without_agentic_section(self):
         from kader.harness.utils import get_models_text
 
         text = get_models_text()
-        assert "Agentic Models" in text
-        assert "openai:gpt-6.3-astra" in text
+        assert "Available Models" in text
+        assert "Agentic Models" not in text
+
+    def test_factory_registry_still_available_to_callers(self):
+        # The registry remains part of the API; it is just not advertised in
+        # the interactive listings for now.
+        assert LLMProviderFactory.get_flat_agentic_models()
+        assert LLMProviderFactory.is_agentic_model("openai:gpt-6.3-astra") is True

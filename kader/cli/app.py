@@ -233,7 +233,6 @@ def model_cmd(
         )
         table.add_column("#", style="dim", width=4, justify="right")
         table.add_column("Model", style="white")
-        table.add_column("Agentic", justify="center")
         table.add_column("Status", justify="center")
 
         for i, model in enumerate(models, 1):
@@ -241,12 +240,7 @@ def model_cmd(
                 marker = "[kader.green]\u25cf current[/kader.green]"
             else:
                 marker = "[dim]available[/dim]"
-            agentic = (
-                "[kader.green]yes[/kader.green]"
-                if LLMProviderFactory.is_agentic_model(model)
-                else "[dim]-[/dim]"
-            )
-            table.add_row(str(i), model, agentic, marker)
+            table.add_row(str(i), model, marker)
 
         console.print()
         console.print(table)
