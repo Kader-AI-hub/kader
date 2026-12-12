@@ -142,6 +142,20 @@ def get_models_text() -> str:
             for model in provider_models:
                 lines.append(f"| {provider_name.title()} | `{model}` | ✓ Available |")
 
+        agentic = LLMProviderFactory.get_flat_agentic_models()
+        if agentic:
+            lines.extend(
+                [
+                    "",
+                    "## Agentic Models (recommended for tool-using agents)\n",
+                    "| Provider | Model |",
+                    "|----------|-------|",
+                ]
+            )
+            for model in agentic:
+                provider_name = model.split(":", 1)[0]
+                lines.append(f"| {provider_name.title()} | `{model}` |")
+
         lines.append(f"\n*Currently using: **{DEFAULT_MODEL}***")
         lines.append(
             "\n> Tip: Use `provider:model` format (e.g., `google:gemini-2.5-flash`)"

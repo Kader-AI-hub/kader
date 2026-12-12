@@ -11,6 +11,7 @@ from .anthropic import AnthropicProvider
 from .base import BaseLLMProvider, ModelConfig
 from .google import GoogleProvider
 from .mistral import MistralProvider
+from .model_catalog import get_spec, list_agentic_models
 from .ollama import DEFAULT_CLOUD_HOST, DEFAULT_LOCAL_HOST, OllamaProvider
 from .openai_compatible import OpenAICompatibleProvider, OpenAIProviderConfig
 
@@ -347,6 +348,53 @@ class LLMProviderFactory:
         for models in all_models.values():
             flat_list.extend(models)
         return flat_list
+
+    @classmethod
+    def get_agentic_models(cls) -> dict[str, list[str]]:
+        """
+        Get the catalog's agentic models, grouped by provider.
+
+        Unlike get_all_models() this needs no API keys: it answers "which
+        models is this project designed to run agents on?" from the static
+        model catalog (tools + streaming + multi-step tool loops).
+
+        Returns:
+            Mapping of provider name to "provider:model" strings
+        """
+        grouped: dict[str, list[str]] = {}
+        for spec in list_agentic_models():
+            grouped.setdefault(spec.provider, []).append(
+                f"{spec.provider}:{spec.model}"
+            )
+        return grouped
+
+    @classmethod
+    def get_flat_agentic_models(cls) -> list[str]:
+        """
+        Get a flattened list of the catalog's agentic models.
+
+        Returns:
+            List of model strings in "provider:model" format
+        """
+        flat: list[str] = []
+        for models in cls.get_agentic_models().values():
+            flat.extend(models)
+        return flat
+
+    @classmethod
+    def is_agentic_model(cls, model_string: str) -> bool:
+        """
+        Check whether a model string is registered as an agentic model.
+
+        Args:
+            model_string: Model identifier, with or without a provider prefix
+
+        Returns:
+            True when the catalog marks the model as agentic
+        """
+        provider_name, model_name = cls.parse_model_name(model_string)
+        spec = get_spec(provider_name, model_name)
+        return bool(spec and spec.agentic)
 
     @classmethod
     def is_provider_available(cls, provider_name: str) -> bool:
