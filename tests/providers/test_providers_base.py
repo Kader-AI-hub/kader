@@ -11,8 +11,10 @@ from kader.providers.base import (
     Message,
     MessageRole,
     ModelConfig,
+    ModelPricing,
     StreamChunk,
     Usage,
+    resolve_effort,
 )
 
 
@@ -285,7 +287,8 @@ class TestCostInfo:
 
         assert abs(result.input_cost - 0.25) < 1e-9
         assert abs(result.output_cost - 0.45) < 1e-9
-        assert abs(result.total_cost - 0.7) < 1e-9
+        # total includes cached input cost: 0.3 + 0.42 + 0.03
+        assert abs(result.total_cost - 0.73) < 1e-9
         assert abs(result.cached_input_cost - 0.03) < 1e-9
 
     def test_cost_info_addition_different_currency(self):
@@ -417,3 +420,209 @@ class TestStreamChunk:
 
         chunk.finish_reason = "stop"
         assert chunk.is_final is True
+
+
+class TestResolveEffort:
+    """Test cases for the reasoning effort clamping policy."""
+
+    def test_none_requested_returns_none(self):
+        assert resolve_effort(None, supported=["low", "high"]) is None
+
+    def test_supported_level_passes_through(self):
+        assert resolve_effort("high", supported=["low", "medium", "high"]) == "high"
+
+    def test_clamps_down_to_nearest_supported(self):
+        # "xhigh" is above everything this model supports -> "high"
+        assert resolve_effort("xhigh", supported=["none", "low", "high"]) == "high"
+
+    def test_clamps_up_when_nothing_below(self):
+        # Always-on model: "none" cannot be honoured, clamp to the lowest level
+        assert resolve_effort("none", supported=["low", "high", "max"]) == "low"
+
+    def test_clamps_to_cheaper_side(self):
+        # "medium" sits between "low" and "high": prefer the cheaper level
+        assert resolve_effort("medium", supported=["low", "high"]) == "low"
+
+    def test_unknown_effort_falls_back_to_default(self):
+        assert (
+            resolve_effort(
+                "extreme", supported=["low", "medium", "high"], default="medium"
+            )
+            == "medium"
+        )
+
+    def test_unknown_effort_without_default_returns_none(self):
+        assert resolve_effort("extreme", supported=["low", "high"]) is None
+
+    def test_unknown_supported_list_is_passthrough(self):
+        # No capability information -> send the value untouched
+        assert resolve_effort("medium", supported=None) == "medium"
+        assert resolve_effort("medium", supported=[]) == "medium"
+
+    def test_non_ladder_supported_values_are_ignored(self):
+        assert resolve_effort("high", supported=["weird", "low", "high"]) == "high"
+
+    def test_case_and_whitespace_normalised(self):
+        assert resolve_effort("  HIGH ", supported=["low", "high"]) == "high"
+
+    def test_provider_helper_resolves_for_model(self):
+        provider = ConcreteProvider(model="test-model")
+        config = ModelConfig(reasoning_effort="xhigh")
+        assert provider._resolve_effort(config, ["low", "high"]) == "high"
+
+    def test_provider_helper_returns_none_when_unset(self):
+        provider = ConcreteProvider(model="test-model")
+        assert provider._resolve_effort(ModelConfig(), ["low", "high"]) is None
+
+
+class TestModelConfigReasoning:
+    """Test cases for reasoning fields on ModelConfig."""
+
+    def test_to_dict_includes_reasoning_fields(self):
+        config = ModelConfig(reasoning_effort="low", thinking_budget=2048)
+
+        data = config.to_dict()
+
+        assert data["reasoning_effort"] == "low"
+        assert data["thinking_budget"] == 2048
+
+    def test_to_dict_omits_unset_reasoning_fields(self):
+        data = ModelConfig().to_dict()
+
+        assert "reasoning_effort" not in data
+        assert "thinking_budget" not in data
+
+    def test_merge_config_preserves_reasoning_fields(self):
+        provider = ConcreteProvider(
+            model="test-model",
+            default_config=ModelConfig(reasoning_effort="high"),
+        )
+
+        merged = provider._merge_config(ModelConfig())
+
+        assert merged.reasoning_effort == "high"
+
+    def test_merge_config_overrides_reasoning_effort(self):
+        provider = ConcreteProvider(
+            model="test-model",
+            default_config=ModelConfig(reasoning_effort="high"),
+        )
+
+        merged = provider._merge_config(ModelConfig(reasoning_effort="none"))
+
+        assert merged.reasoning_effort == "none"
+
+    def test_merge_config_preserves_thinking_budget(self):
+        provider = ConcreteProvider(
+            model="test-model",
+            default_config=ModelConfig(thinking_budget=4096),
+        )
+
+        merged = provider._merge_config(ModelConfig())
+
+        assert merged.thinking_budget == 4096
+
+    def test_validate_config_accepts_valid_effort(self):
+        provider = ConcreteProvider(model="test-model")
+        assert provider.validate_config(ModelConfig(reasoning_effort="xhigh")) is True
+
+    def test_validate_config_rejects_zero_thinking_budget(self):
+        provider = ConcreteProvider(model="test-model")
+        assert provider.validate_config(ModelConfig(thinking_budget=0)) is False
+
+    def test_validate_config_flags_unknown_effort_without_failing(self):
+        # Clamp + warn policy: an unknown effort must not invalidate the config
+        provider = ConcreteProvider(model="test-model")
+        assert provider.validate_config(ModelConfig(reasoning_effort="??")) is True
+
+
+class TestModelPricingCalculation:
+    """Test cases for the updated ModelPricing.calculate_cost."""
+
+    def test_cached_tokens_billed_at_cached_rate(self):
+        """OpenAI semantics: cached tokens are inside prompt_tokens."""
+        pricing = ModelPricing(
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+            cached_input_cost_per_million=0.40,
+        )
+        # 1M prompt of which 900K is cached, 500K output
+        cost = pricing.calculate_cost(
+            Usage(
+                prompt_tokens=1_000_000,
+                completion_tokens=500_000,
+                cached_tokens=900_000,
+            )
+        )
+
+        assert cost.input_cost == pytest.approx((100_000 / 1e6) * 8.0)
+        assert cost.cached_input_cost == pytest.approx((900_000 / 1e6) * 0.40)
+        assert cost.output_cost == pytest.approx((500_000 / 1e6) * 40.0)
+        # Cached tokens are not charged twice (once at base rate, once cached)
+        assert cost.total_cost == pytest.approx(
+            (100_000 / 1e6) * 8.0 + (900_000 / 1e6) * 0.40 + (500_000 / 1e6) * 40.0
+        )
+
+    def test_cached_tokens_outside_prompt(self):
+        """Anthropic semantics: cache reads are reported separately."""
+        pricing = ModelPricing(
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+            cached_input_cost_per_million=0.10,
+            cached_tokens_included_in_prompt=False,
+        )
+        cost = pricing.calculate_cost(
+            Usage(prompt_tokens=100_000, completion_tokens=10_000, cached_tokens=50_000)
+        )
+
+        assert cost.input_cost == pytest.approx((100_000 / 1e6) * 2.0)
+        assert cost.cached_input_cost == pytest.approx((50_000 / 1e6) * 0.10)
+
+    def test_cache_write_tokens_billed(self):
+        pricing = ModelPricing(
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+            cache_write_cost_per_million=2.50,
+        )
+        cost = pricing.calculate_cost(
+            Usage(prompt_tokens=100_000, cache_write_tokens=200_000)
+        )
+
+        assert cost.cache_write_cost == pytest.approx((200_000 / 1e6) * 2.50)
+        assert cost.total_cost == pytest.approx(
+            (100_000 / 1e6) * 2.0 + (200_000 / 1e6) * 2.50
+        )
+
+    def test_long_context_tier_applied_above_threshold(self):
+        pricing = ModelPricing(
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+            long_context_threshold_tokens=272_000,
+            long_context_input_cost_per_million=16.0,
+            long_context_output_cost_per_million=60.0,
+        )
+        cost = pricing.calculate_cost(
+            Usage(prompt_tokens=300_000, completion_tokens=100_000)
+        )
+
+        assert cost.input_cost == pytest.approx((300_000 / 1e6) * 16.0)
+        assert cost.output_cost == pytest.approx((100_000 / 1e6) * 60.0)
+
+    def test_standard_tier_below_threshold(self):
+        pricing = ModelPricing(
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+            long_context_threshold_tokens=272_000,
+            long_context_input_cost_per_million=16.0,
+            long_context_output_cost_per_million=60.0,
+        )
+        cost = pricing.calculate_cost(
+            Usage(prompt_tokens=100_000, completion_tokens=100_000)
+        )
+
+        assert cost.input_cost == pytest.approx((100_000 / 1e6) * 8.0)
+        assert cost.output_cost == pytest.approx((100_000 / 1e6) * 40.0)
+
+    def test_usage_addition_carries_cache_write_tokens(self):
+        result = Usage(cache_write_tokens=100) + Usage(cache_write_tokens=50)
+        assert result.cache_write_tokens == 150

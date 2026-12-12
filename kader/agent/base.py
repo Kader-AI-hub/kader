@@ -6,6 +6,7 @@ with tools, memory, and LLM provider integration.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, Optional, Union
 
@@ -330,17 +331,12 @@ class BaseAgent:
             elif isinstance(self.provider, GoogleProvider):
                 provider_type = "google"
 
-            base_config = ModelConfig(
-                temperature=base_config.temperature,
-                max_tokens=base_config.max_tokens,
-                top_p=base_config.top_p,
-                top_k=base_config.top_k,
-                frequency_penalty=base_config.frequency_penalty,
-                stop_sequences=base_config.stop_sequences,
-                stream=base_config.stream,
+            # Copy everything else from the base config (reasoning_effort,
+            # thinking_budget, presence_penalty, seed, response_format, ...)
+            # so only the tools field is replaced.
+            base_config = replace(
+                base_config,
                 tools=self._tool_registry.to_provider_format(provider_type),
-                tool_choice=base_config.tool_choice,
-                extra=base_config.extra,
             )
 
         return base_config
