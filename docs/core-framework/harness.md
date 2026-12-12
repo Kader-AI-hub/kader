@@ -10,7 +10,8 @@ harness owns everything needed to make that usable:
   sub-agents, skills)
 - command handling (`/models`, `/sessions`, `/cost`, special commands,
   `!shell`, …)
-- the conversation loop, including todo-based continuation
+- the conversation loop, including todo-based continuation and the hand-over
+  of unfinished TODO items
 
 All user interaction goes through the `HarnessUI` protocol, so the same
 harness logic backs the interactive terminal CLI, a TUI, a web/API server or a
@@ -189,6 +190,25 @@ YAML key — to make the planner delegate **only** to sub-agents you provide:
 | `_handle_terminal_command(cmd)` | `!cmd` shell passthrough |
 | `_refresh_settings()` | Reload settings, re-resolve the overrides and rebuild the workflow |
 | `workflow` / `session_id` | Active workflow and session id |
+
+## Conversation loop
+
+`arun(message)` runs one turn and then applies todo-based continuation: while
+the planner's current TODO list is incomplete, the harness sends `continue`
+(up to three attempts) until the plan is done.
+
+Before sending anything to the planner — the user's message and every
+`continue` — the harness reads the planner's current TODO list. If it still
+holds `not-started` or `in-progress` items, they are handed to the planner as
+a `PENDING TODO` block prefixed to the message, telling it to resume the work
+if it still applies or close the list out (marking only what was genuinely
+done as `completed`, and deleting the list when it no longer applies). The
+block is rebuilt from disk on each call, so it disappears as soon as the list
+is resolved.
+
+That is what keeps a plan left open by an earlier request from silently
+derailing a later, unrelated one: the unfinished items are handed over by the
+code instead of being left for the model to guess at.
 
 ## YAML harness
 

@@ -318,6 +318,84 @@ class BaseHarness:
             self.valid_agent_ids,
         )
 
+    # ── Unfinished TODO hand-over ────────────────────────────────────
+
+    def _pending_todo_items(self) -> list[dict[str, Any]]:
+        """Items of the current TODO list that are not finished yet.
+
+        The planner's ``todo_tool`` remembers the list it created last, which
+        can outlive the request that created it. Reading it here lets the
+        harness hand those items to the planner instead of the planner having
+        to guess that a plan is still open.
+
+        Returns:
+            The ``not-started``/``in-progress`` items of the current list, or
+            an empty list when there is no session, no todo tool, no current
+            list or nothing left to do.
+        """
+        planner = getattr(self._workflow, "planner", None)
+        todo_tool = getattr(planner, "tools_map", {}).get("todo_tool")
+        if todo_tool is None:
+            return []
+
+        todo_id = getattr(todo_tool, "current_todo_id", None)
+        session_id = getattr(self._workflow, "session_id", None)
+        if not todo_id or not session_id:
+            return []
+
+        try:
+            raw = todo_tool.execute(
+                action="read", todo_id=todo_id, session_id=session_id
+            )
+            items = json.loads(raw)
+        except Exception:  # never let plan bookkeeping break a conversation turn
+            return []
+
+        if not isinstance(items, list):
+            return []
+
+        return [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and item.get("status") in ("not-started", "in-progress")
+        ]
+
+    def _pending_todo_note(self) -> str:
+        """Note handing unfinished TODO items to the planner, or ``""``.
+
+        Returns:
+            A block listing the items that are still open together with what
+            to do about them, or an empty string when nothing is pending.
+        """
+        items = self._pending_todo_items()
+        if not items:
+            return ""
+
+        listing = "\n".join(
+            f"  {index}. [{item.get('status', 'not-started')}] {item.get('task', '')}"
+            for index, item in enumerate(items, start=1)
+        )
+        return (
+            "[PENDING TODO - items left unfinished by an earlier request:\n"
+            f"{listing}\n"
+            "Resolve them before or alongside the user's request: continue the work "
+            "if it still applies, otherwise close the list out by marking only what "
+            "was genuinely done as 'completed' and deleting the list when it no "
+            "longer applies. Never mark work 'completed' that was not actually done.]"
+        )
+
+    def _with_pending_todo(self, message: str) -> str:
+        """Prefix *message* with the unfinished-TODO note, when there is one.
+
+        The note is rebuilt from disk on every call, so it disappears as soon
+        as the planner resolves the list.
+        """
+        note = self._pending_todo_note()
+        if not note:
+            return message
+        return f"{note}\n\n{message}"
+
     # ── Chat ─────────────────────────────────────────────────────────
 
     async def arun(self, message: str) -> str:
@@ -333,7 +411,7 @@ class BaseHarness:
         ui.start_spinner()
 
         # Run the workflow asynchronously
-        response = await self._workflow.arun(message)
+        response = await self._workflow.arun(self._with_pending_todo(message))
         ui.stop_spinner()
 
         # Check completeness and last message upfront
@@ -350,7 +428,9 @@ class BaseHarness:
                 )
                 ui.start_spinner()
                 await asyncio.sleep(3)
-                response = await self._workflow.arun("continue")
+                response = await self._workflow.arun(
+                    self._with_pending_todo("continue")
+                )
                 ui.stop_spinner()
         else:
             # Plan not complete — use tenacity-based continuation
@@ -447,7 +527,9 @@ class BaseHarness:
                     "Plan not complete. Sending continuation..."
                 )
                 ui.start_spinner()
-                response = await self._workflow.arun("continue")
+                response = await self._workflow.arun(
+                    self._with_pending_todo("continue")
+                )
                 ui.stop_spinner()
 
                 is_complete = await self._should_send_continuation()
