@@ -26,7 +26,9 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    resolve_effort,
 )
+from .model_catalog import get_spec
 
 
 @dataclass
@@ -563,7 +565,9 @@ PROVIDER_PRICING: dict[str, dict[str, ModelPricing]] = {
 }
 
 
-# DeepSeek V4 models that require thinking mode
+# DeepSeek V4 models that require thinking mode.
+# Kept for backwards compatibility; reasoning parameters are now resolved from
+# kader.providers.model_catalog (see OpenAICompatibleProvider._build_reasoning_kwargs).
 DEEPSEEK_V4_MODELS = {"deepseek-v4-pro", "deepseek-v4-flash"}
 
 
@@ -797,24 +801,88 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         if config.response_format:
             params["response_format"] = config.response_format
 
-        # Merge extra parameters
+        # Merge extra parameters (explicit extras win over derived ones)
         params.update(config.extra)
+
+        # Reasoning/thinking effort for models that support it. The catalog
+        # decides whether the model reasons and which levels it accepts;
+        # models with no entry send nothing at all.
+        for key, value in self._build_reasoning_kwargs(config).items():
+            if key == "extra_body":
+                params["extra_body"] = {**value, **params.get("extra_body", {})}
+            else:
+                params.setdefault(key, value)
 
         return params
 
-    def _is_deepseek_v4_model(self) -> bool:
-        """Check if the current model is a DeepSeek V4 model requiring thinking mode."""
-        return self._model.lower() in DEEPSEEK_V4_MODELS
+    def _build_reasoning_kwargs(self, config: ModelConfig) -> dict:
+        """Translate ModelConfig.reasoning_effort into request parameters.
 
-    def _get_thinking_kwargs(self, config: ModelConfig) -> dict:
-        """Get additional kwargs for DeepSeek V4 thinking mode."""
-        if not self._is_deepseek_v4_model():
+        Returns a dict containing ``reasoning_effort`` and, for endpoints that
+        require thinking to be switched on explicitly (Z.ai, DeepSeek), an
+        ``extra_body`` block. Empty when the model does not reason, or when it
+        has no verified effort ladder and the caller did not ask for one.
+
+        Args:
+            config: The merged request configuration
+
+        Returns:
+            Extra keyword arguments for the OpenAI-compatible request
+        """
+        spec = get_spec(self._detected_provider, self._model)
+        if spec is None or not spec.reasoning:
             return {}
-        reasoning_effort = config.reasoning_effort or "high"
-        return {
-            "reasoning_effort": reasoning_effort,
-            "extra_body": {"thinking": {"type": "enabled"}},
-        }
+
+        effort = resolve_effort(
+            config.reasoning_effort,
+            supported=spec.effort_levels,
+            default=spec.default_effort,
+            context=f"{self._detected_provider}:{self._model}",
+        )
+
+        if effort is None:
+            if spec.thinking_always_on and spec.default_effort:
+                # Z.ai/DeepSeek style endpoints want thinking enabled on every
+                # request; send the model's own default level explicitly.
+                effort = spec.default_effort
+            else:
+                return {}
+
+        # Choose the dialect from how the endpoint was detected, falling back
+        # to the catalog's provider when detection had no clue (DeepSeek
+        # models reached through a generic OpenAI-compatible client).
+        dialect = self._detected_provider
+        if dialect in ("unknown", ""):
+            dialect = spec.provider
+
+        if dialect in ("zai", "deepseek"):
+            return {
+                "reasoning_effort": effort,
+                "extra_body": {"thinking": {"type": "enabled"}},
+            }
+        if dialect == "openrouter":
+            # OpenRouter normalises reasoning via the `reasoning` parameter.
+            return {"extra_body": {"reasoning": {"effort": effort}}}
+        return {"reasoning_effort": effort}
+
+    @staticmethod
+    def _usage_from_openai(raw_usage) -> Usage:
+        """Build a Usage from an OpenAI usage object.
+
+        Captures cached input tokens and reasoning output tokens so cost and
+        effort diagnostics are accurate for reasoning models.
+        """
+        if raw_usage is None:
+            return Usage()
+
+        prompt_details = getattr(raw_usage, "prompt_tokens_details", None)
+        completion_details = getattr(raw_usage, "completion_tokens_details", None)
+        return Usage(
+            prompt_tokens=getattr(raw_usage, "prompt_tokens", 0) or 0,
+            completion_tokens=getattr(raw_usage, "completion_tokens", 0) or 0,
+            cached_tokens=getattr(prompt_details, "cached_tokens", 0) or 0,
+            reasoning_tokens=getattr(completion_details, "reasoning_tokens", 0) or 0,
+        )
 
     def _parse_response(self, response) -> LLMResponse:
         """Parse OpenAI ChatCompletion to LLMResponse."""
@@ -852,12 +920,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 reasoning_content = None
 
         # Extract usage information
-        usage = Usage()
-        if response.usage:
-            usage = Usage(
-                prompt_tokens=response.usage.prompt_tokens or 0,
-                completion_tokens=response.usage.completion_tokens or 0,
-            )
+        usage = self._usage_from_openai(response.usage)
 
         # Calculate cost
         cost = self.estimate_cost(usage)
@@ -921,10 +984,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
         # Extract usage from final chunk (some providers include it)
         if chunk.usage:
-            usage = Usage(
-                prompt_tokens=chunk.usage.prompt_tokens or 0,
-                completion_tokens=chunk.usage.completion_tokens or 0,
-            )
+            usage = self._usage_from_openai(chunk.usage)
 
         return StreamChunk(
             content=accumulated_content + delta,
@@ -957,14 +1017,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         params = self._convert_config_to_params(merged_config)
-        thinking_kwargs = self._get_thinking_kwargs(merged_config)
 
         response = self._client.chat.completions.create(
             model=self._model,
             messages=self._convert_messages(messages),
             stream=False,
             **params,
-            **thinking_kwargs,
         )
 
         llm_response = self._parse_response(response)
@@ -987,14 +1045,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         params = self._convert_config_to_params(merged_config)
-        thinking_kwargs = self._get_thinking_kwargs(merged_config)
 
         response_stream = self._client.chat.completions.create(
             model=self._model,
             messages=self._convert_messages(messages),
             stream=True,
             **params,
-            **thinking_kwargs,
         )
 
         accumulated_content = ""
@@ -1053,14 +1109,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         params = self._convert_config_to_params(merged_config)
-        thinking_kwargs = self._get_thinking_kwargs(merged_config)
 
         response = await self._async_client.chat.completions.create(
             model=self._model,
             messages=self._convert_messages(messages),
             stream=False,
             **params,
-            **thinking_kwargs,
         )
 
         llm_response = self._parse_response(response)
@@ -1083,14 +1137,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         params = self._convert_config_to_params(merged_config)
-        thinking_kwargs = self._get_thinking_kwargs(merged_config)
 
         response_stream = await self._async_client.chat.completions.create(
             model=self._model,
             messages=self._convert_messages(messages),
             stream=True,
             **params,
-            **thinking_kwargs,
         )
 
         accumulated_content = ""
@@ -1212,10 +1264,15 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         provider_pricing = PROVIDER_PRICING.get(self._detected_provider, {})
         pricing = provider_pricing.get(self._model)
 
+        # Catalog data (context window, reasoning, agentic) when known
+        spec = get_spec(self._detected_provider, self._model)
+
         # Default capabilities based on model name
         supports_vision = any(
             x in self._model.lower() for x in ["gpt-4o", "vision", "pixtral"]
         )
+        if spec and spec.supports_vision:
+            supports_vision = True
         supports_tools = True  # Most OpenAI-compatible providers support tools
         supports_json_mode = True
         supports_streaming = True
@@ -1233,15 +1290,35 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         elif "128k" in self._model.lower():
             context_window = 128000
 
+        if spec and spec.context_window:
+            context_window = spec.context_window
+
+        capabilities: dict = {}
+        if spec:
+            capabilities = {
+                "source": spec.source,
+                "verified": spec.verified,
+                "notes": spec.notes,
+            }
+
         return ModelInfo(
             name=self._model,
             provider=self._detected_provider,
             context_window=context_window,
+            max_output_tokens=spec.max_output_tokens if spec else None,
             pricing=pricing,
             supports_vision=supports_vision,
             supports_tools=supports_tools,
             supports_json_mode=supports_json_mode,
             supports_streaming=supports_streaming,
+            supports_reasoning=spec.reasoning if spec else False,
+            reasoning_effort_levels=(
+                list(spec.effort_levels) if spec and spec.effort_levels else None
+            ),
+            default_reasoning_effort=spec.default_effort if spec else None,
+            thinking_always_on=spec.thinking_always_on if spec else False,
+            agentic=spec.agentic if spec else False,
+            capabilities=capabilities,
         )
 
     @classmethod
