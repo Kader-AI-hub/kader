@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from loguru import logger
 
 
 @dataclass
@@ -22,14 +23,19 @@ class SubagentConfig:
         objective: Description to help the planner decide when to use this subagent.
                    Also used as the AgentTool description.
         system_prompt: The system prompt for the subagent.
-        tools: List of tool name strings to resolve at AgentTool creation time.
-               Defaults to empty list (all standard tools).
+        tools: Tool names the subagent may use. A non-empty list is a strict
+               allowlist — the subagent gets exactly those tools (built-in
+               names and custom tools) and no others. An empty list (the
+               default) grants every standard tool.
+        skills: Skill names the subagent may load. Skills are configured
+               separately from tools: absent/empty means no skills at all.
     """
 
     name: str
     objective: str
     system_prompt: str
     tools: list[str] = field(default_factory=list)
+    skills: list[str] | None = None
 
 
 class SubagentLoader:
@@ -121,11 +127,23 @@ class SubagentLoader:
         if not data or not isinstance(data, dict):
             return None
 
+        skills = data.get("skills")
+        if skills is not None and (
+            not isinstance(skills, list)
+            or not all(isinstance(skill, str) and skill for skill in skills)
+        ):
+            logger.warning(
+                f"Subagent '{name}': 'skills' must be a list of skill names, "
+                "ignoring it (no skills granted)"
+            )
+            skills = None
+
         return SubagentConfig(
             name=data.get("name", name),
             objective=data.get("objective", ""),
             system_prompt=data.get("system_prompt", ""),
             tools=data.get("tools", []),
+            skills=skills,
         )
 
     def list_subagents(self) -> list[SubagentConfig]:

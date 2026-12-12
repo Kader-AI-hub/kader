@@ -60,7 +60,13 @@ You have access to the following specialized sub-agents. Choose the most appropr
 - **{{ subagent.name }}**: {{ subagent.objective }}
 {% endfor %}
 
+{% if default_executor %}
 Use the general "executor" sub-agent for tasks that don't match any specific sub-agent's objective.
+{% else %}
+There is **no general-purpose "executor"** in this session: delegate only to the sub-agents listed above, choosing the one whose objective fits the task.
+{% endif %}
+{% elif default_executor %}
+You also have a general-purpose "executor" sub-agent available for tasks that don't match any specific objective.
 {% endif %}
 
 Example Agent Tool usage:

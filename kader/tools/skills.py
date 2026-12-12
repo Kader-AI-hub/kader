@@ -184,6 +184,7 @@ class SkillsTool(BaseTool[dict[str, Any]]):
         self,
         skills_dirs: list[Path] | None = None,
         priority_dir: Path | None = None,
+        allowed_skills: list[str] | None = None,
     ) -> None:
         """
         Initialize the skills tool.
@@ -193,13 +194,19 @@ class SkillsTool(BaseTool[dict[str, Any]]):
                         Defaults to ~/.kader/skills, ./.kader/skills,
                         ~/.agents/skills and ./.agents/skills
             priority_dir: Optional directory to check first (higher priority).
+            allowed_skills: Restrict the tool to these skill names. ``None``
+                        exposes every discovered skill; an empty list (or a
+                        list naming skills that do not exist) exposes none.
         """
         self._skill_loader = SkillLoader(skills_dirs, priority_dir)
+        self._allowed_skills = (
+            list(allowed_skills) if allowed_skills is not None else None
+        )
 
         description = (
             "Load a skill to get specialized instructions for a task. "
             "Use this when you need specific domain knowledge or specialized procedures. "
-            f"Available skills:\n{self._skill_loader.get_description()}"
+            f"Available skills:\n{self._description()}"
         )
 
         super().__init__(
@@ -215,6 +222,33 @@ class SkillsTool(BaseTool[dict[str, Any]]):
             ],
         )
 
+    @property
+    def available_skill_names(self) -> list[str]:
+        """Names of the skills this tool will actually expose."""
+        return [skill.name for skill in self._available_skills()]
+
+    def _available_skills(self) -> list[Skill]:
+        """Discovered skills, narrowed to *allowed_skills* when set."""
+        skills = self._skill_loader.list_skills()
+        if self._allowed_skills is None:
+            return skills
+        allowed = set(self._allowed_skills)
+        return [skill for skill in skills if skill.name in allowed]
+
+    def _description(self) -> str:
+        """Formatted list of the skills this tool exposes."""
+        listing = "\n".join(
+            f"  - {skill.name}: {skill.description}"
+            for skill in self._available_skills()
+        )
+        return listing or "No skills available."
+
+    def _load_allowed_skill(self, name: str) -> Skill | None:
+        """Load *name*, honouring the allowlist."""
+        if self._allowed_skills is not None and name not in set(self._allowed_skills):
+            return None
+        return self._skill_loader.load_skill(name)
+
     def execute(self, **kwargs: Any) -> dict[str, Any]:
         """
         Execute the skills tool.
@@ -229,15 +263,14 @@ class SkillsTool(BaseTool[dict[str, Any]]):
         if not name:
             return {
                 "error": "Skill name is required",
-                "available_skills": self._skill_loader.get_description(),
+                "available_skills": self._description(),
             }
 
-        skill = self._skill_loader.load_skill(name)
+        skill = self._load_allowed_skill(name)
         if skill is None:
-            available = self._skill_loader.get_description()
             return {
                 "error": f"Skill '{name}' not found",
-                "available_skills": available,
+                "available_skills": self._description(),
             }
 
         return {

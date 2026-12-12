@@ -33,3 +33,6 @@ tools:
     - read_directory
     - grep
     - glob
+    # A non-empty `tools` list is a strict allowlist: this sub-agent gets
+    # exactly these tools and nothing else (no write/shell/web unless listed).
+    # Add `skills: [name, …]` to let it load specific skills (absent = none).

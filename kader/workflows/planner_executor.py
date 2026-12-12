@@ -8,6 +8,8 @@ and delegate sub-tasks to executor agents.
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
+from loguru import logger
+
 from kader.agent.agents import PlanningAgent
 from kader.callbacks import BaseCallback
 from kader.memory import (
@@ -65,6 +67,8 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         executor_tools: Optional[list[BaseTool]] = None,
         subagents_dirs: list[Path] | None = None,
         enabled_subagents: Optional[list[dict[str, str]]] = None,
+        subagent_tools: Optional[list[BaseTool]] = None,
+        use_default_executor: bool = True,
     ) -> None:
         """
         Initialize the Planner-Executor workflow.
@@ -92,6 +96,15 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                            If None, defaults to ~/.kader/subagents and ./.kader/subagents.
             enabled_subagents: List of {"name": "...", "enabled": "true/false"} dicts
                               from settings.json. Used to filter user-level subagents.
+            subagent_tools: Custom tools that are not given to the planner or the
+                           executors, but that sub-agents may reference by name
+                           (tools targeted at "subagent" in agent.json).
+            use_default_executor: Whether to register the built-in general-purpose
+                           "executor" sub-agent. Set False to make the planner
+                           delegate only to sub-agents it discovers; if none are
+                           available the built-in executor is created anyway (with
+                           a warning) so the planner is never left without a
+                           delegation target.
         """
         super().__init__(
             name=name,
@@ -115,9 +128,33 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         self.executor_tools = executor_tools or []
         self.subagents_dirs = subagents_dirs
         self.enabled_subagents = enabled_subagents or []
+        self.subagent_tools = subagent_tools or []
+        self.use_default_executor = use_default_executor
 
         # Build the planner agent with tools
         self._planner = self._build_planner()
+
+    @property
+    def custom_tools(self) -> list[BaseTool]:
+        """All custom tools known to this workflow, deduped by name.
+
+        Includes settings-driven user tools, project-level tools and the
+        sub-agent-only tools (targeted at "subagent"). Sub-agents reference
+        custom tools by name in their ``tools`` list, so this is handed to
+        ``AgentTool.from_subagent_config`` as ``available_tools`` — while only
+        ``planner_tools`` / ``executor_tools`` are registered with those agents.
+        """
+        tools: list[BaseTool] = []
+        seen: set[str] = set()
+        for tool in (
+            *self.planner_tools,
+            *self.executor_tools,
+            *self.subagent_tools,
+        ):
+            if tool.name not in seen:
+                tools.append(tool)
+                seen.add(tool.name)
+        return tools
 
     def _load_checkpoint_context(self) -> Optional[str]:
         """
@@ -168,28 +205,40 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         executor_provider = self.executor_provider or self.provider
         executor_model_name = self.executor_model_name or self.model_name
 
-        # Always register the default "executor" AgentTool (general-purpose)
-        executor_description = (
-            "Delegate a sub-task to the 'executor' agent. "
-            "This is the general-purpose sub-agent for tasks that don't match "
-            "any specialized sub-agent. Use when no specific sub-agent fits the task."
-        )
-        executor_tool = AgentTool(
-            name="executor",
-            description=executor_description,
-            provider=executor_provider,
-            model_name=executor_model_name,
-            interrupt_before_tool=self.interrupt_before_tool,
-            tool_confirmation_callback=self.tool_confirmation_callback,
-            direct_execution_callback=self.direct_execution_callback,
-            tool_execution_result_callback=self.tool_execution_result_callback,
-            memory_manager_type=self.memory_manager_type,
-            skills_dirs=self.skills_dirs,
-            priority_dir=self.priority_dir,
-            callbacks=self.callbacks,
-            custom_tools=self.executor_tools,
-        )
-        registry.register(executor_tool)
+        # Register the default "executor" AgentTool (general-purpose) unless the
+        # harness opted out. A planner with no delegation target would be unable
+        # to act, so when the flag is off but no sub-agent is available we warn
+        # and create the built-in executor anyway.
+        register_executor = self.use_default_executor
+        if not register_executor and not subagent_configs:
+            logger.warning(
+                f"use_default_executor=False but no sub-agents are available "
+                f"for '{self.name}'; falling back to the default executor."
+            )
+            register_executor = True
+
+        if register_executor:
+            executor_description = (
+                "Delegate a sub-task to the 'executor' agent. "
+                "This is the general-purpose sub-agent for tasks that don't match "
+                "any specialized sub-agent. Use when no specific sub-agent fits the task."
+            )
+            executor_tool = AgentTool(
+                name="executor",
+                description=executor_description,
+                provider=executor_provider,
+                model_name=executor_model_name,
+                interrupt_before_tool=self.interrupt_before_tool,
+                tool_confirmation_callback=self.tool_confirmation_callback,
+                direct_execution_callback=self.direct_execution_callback,
+                tool_execution_result_callback=self.tool_execution_result_callback,
+                memory_manager_type=self.memory_manager_type,
+                skills_dirs=self.skills_dirs,
+                priority_dir=self.priority_dir,
+                callbacks=self.callbacks,
+                custom_tools=self.executor_tools,
+            )
+            registry.register(executor_tool)
 
         # Build subagent info list for the planner prompt
         subagent_infos: list[dict[str, str]] = []
@@ -211,6 +260,8 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 skills_dirs=self.skills_dirs,
                 priority_dir=self.priority_dir,
                 callbacks=self.callbacks,
+                available_tools=self.custom_tools,
+                skill_names=config.skills,
             )
             try:
                 registry.register(agent_tool)
@@ -237,6 +288,9 @@ class PlannerExecutorWorkflow(BaseWorkflow):
             tools=registry.tools,
             context=checkpoint_context,
             subagents=subagent_infos if subagent_infos else None,
+            # Mirrors what actually got registered (the flag can fall back to
+            # the built-in executor when no sub-agent is available).
+            default_executor=register_executor,
         )
 
         # Build the PlanningAgent

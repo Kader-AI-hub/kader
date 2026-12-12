@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
+from loguru import logger
+
 from kader.memory import (
     HierarchicalConversationManager,
     SlidingWindowConversationManager,
@@ -177,6 +179,8 @@ class AgentTool(BaseTool[str]):
         custom_system_prompt: Optional[str] = None,
         callbacks: Optional[list] = None,
         custom_tools: Optional[list[BaseTool]] = None,
+        restrict_tools: bool = False,
+        skill_names: Optional[list[str]] = None,
     ) -> None:
         """
         Initialize the AgentTool.
@@ -202,6 +206,15 @@ class AgentTool(BaseTool[str]):
             custom_system_prompt: Optional custom system prompt to use instead of default ExecutorAgentPrompt.
             callbacks: List of callbacks for agent lifecycle events.
             custom_tools: Custom tools to add to the sub-agent.
+            restrict_tools: When True the agent only gets ``custom_tools`` —
+                the standard tool set (filesystem, shell, web) is withheld.
+                Set for sub-agents that declare a non-empty ``tools``
+                allowlist, so a narrow sub-agent cannot read or write files.
+            skill_names: Which skills the agent may load. ``None`` exposes
+                every discovered skill (general-purpose agents), an empty
+                list exposes none, and a list restricts the skills tool to
+                those names. Skills are configured here, not through
+                ``custom_tools``.
         """
         super().__init__(
             name=name,
@@ -235,6 +248,8 @@ class AgentTool(BaseTool[str]):
         self._custom_system_prompt = custom_system_prompt
         self._callbacks = callbacks or []
         self._custom_tools = custom_tools or []
+        self._restrict_tools = restrict_tools
+        self._skill_names = list(skill_names) if skill_names is not None else None
 
         # Compression Configuration
         self._enable_compression = enable_compression
@@ -313,6 +328,47 @@ class AgentTool(BaseTool[str]):
                 return None
         return None
 
+    def _build_tool_registry(self) -> ToolRegistry:
+        """Build this agent's own tool registry.
+
+        The registry is always a fresh copy: the cached default registry is
+        only ever read from, so custom tools attached to one agent can never
+        leak into the shared registry and become visible to other agents.
+
+        With ``restrict_tools`` (the agent declared a ``tools`` allowlist)
+        only the resolved allowlist is registered — no standard tools at all.
+        Skills are configured separately through ``skill_names`` and are
+        injected regardless of the allowlist.
+        """
+        from kader.tools.skills import SkillsTool
+
+        registry = ToolRegistry()
+
+        def _register(tool: BaseTool) -> None:
+            try:
+                registry.register(tool)
+            except ValueError:
+                pass  # already registered
+
+        if self._restrict_tools:
+            for custom_tool in self._custom_tools:
+                _register(custom_tool)
+        else:
+            for standard_tool in get_cached_default_registry().tools:
+                _register(standard_tool)
+
+        # Skills are configured, never inherited from the standard set.
+        registry.unregister("skills_tool")
+        skills_tool = SkillsTool(
+            self._skills_dirs,
+            self._priority_dir,
+            allowed_skills=self._skill_names,
+        )
+        if skills_tool.available_skill_names:
+            _register(skills_tool)
+
+        return registry
+
     def execute(self, task: str, context: str) -> str:
         """
         Execute a task using a ReActAgent with isolated memory.
@@ -371,29 +427,8 @@ class AgentTool(BaseTool[str]):
         # Add context to memory as user message
         memory.add_message(Message.user(full_context))
 
-        # Get default tools (filesystem, web, command executor) - use cached version
-        from kader.tools.skills import SkillLoader, SkillsTool
-
-        tools = get_cached_default_registry()
-
-        # Inject SkillsTool with the requested dirs into the sub-agent registry.
-        # Filter out any existing skills_tool first to avoid double-registration
-        # (the cached default registry may already include one for default dirs).
-        skill_loader = SkillLoader(self._skills_dirs, self._priority_dir)
-        if skill_loader.list_skills():
-            sub_registry = ToolRegistry()
-            for t in tools.tools:
-                if t.name != "skills_tool":
-                    sub_registry.register(t)
-            sub_registry.register(SkillsTool(self._skills_dirs, self._priority_dir))
-            tools = sub_registry
-
-        # Add custom tools to the registry
-        for custom_tool in self._custom_tools:
-            try:
-                tools.register(custom_tool)
-            except ValueError:
-                pass  # Tool already exists, skip
+        # Build this agent's own registry (never the shared cached one)
+        tools = self._build_tool_registry()
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
@@ -556,29 +591,8 @@ class AgentTool(BaseTool[str]):
         # Add context to memory as user message
         memory.add_message(Message.user(full_context))
 
-        # Get default tools (filesystem, web, command executor) - use cached version
-        from kader.tools.skills import SkillLoader, SkillsTool
-
-        tools = get_cached_default_registry()
-
-        # Inject SkillsTool with the requested dirs into the sub-agent registry.
-        # Filter out any existing skills_tool first to avoid double-registration
-        # (the cached default registry may already include one for default dirs).
-        skill_loader = SkillLoader(self._skills_dirs, self._priority_dir)
-        if skill_loader.list_skills():
-            sub_registry = ToolRegistry()
-            for t in tools.tools:
-                if t.name != "skills_tool":
-                    sub_registry.register(t)
-            sub_registry.register(SkillsTool(self._skills_dirs, self._priority_dir))
-            tools = sub_registry
-
-        # Add custom tools to the registry
-        for custom_tool in self._custom_tools:
-            try:
-                tools.register(custom_tool)
-            except ValueError:
-                pass  # Tool already exists, skip
+        # Build this agent's own registry (never the shared cached one)
+        tools = self._build_tool_registry()
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
@@ -704,12 +718,16 @@ class AgentTool(BaseTool[str]):
         skills_dirs: list[Path] | None = None,
         priority_dir: Path | None = None,
         callbacks: Optional[list] = None,
+        available_tools: Optional[list[BaseTool]] = None,
+        skill_names: Optional[list[str]] = None,
     ) -> "AgentTool":
         """
         Create an AgentTool from a SubagentConfig.
 
-        Resolves tool names to BaseTool instances from the default cached registry.
-        Tool names that don't exist in the registry are silently skipped.
+        Resolves tool names to BaseTool instances from the default cached
+        registry first, then from *available_tools* (custom tools known to the
+        caller, e.g. project-level tools). Names found in neither are skipped
+        with a warning.
 
         Args:
             name: Name of the subagent (used as tool name and agent identifier).
@@ -726,17 +744,39 @@ class AgentTool(BaseTool[str]):
             skills_dirs: Optional list of custom skill directories.
             priority_dir: Optional priority directory for skills.
             callbacks: List of callbacks for agent lifecycle events.
+            available_tools: Extra tools that *tool_names* may resolve to, in
+                addition to the default registry (project custom tools).
+            skill_names: Skills the sub-agent may load. Absent/empty means no
+                skills at all; only agents built directly (the general
+                executor, ``/command`` agents) get every skill automatically.
 
         Returns:
             Configured AgentTool instance.
         """
         custom_tools: list[BaseTool] = []
+        seen: set[str] = set()
+
         if tool_names:
             registry = get_cached_default_registry()
+            extras = {t.name: t for t in (available_tools or [])}
             for t_name in tool_names:
-                t = registry.get(t_name)
-                if t:
-                    custom_tools.append(t)
+                tool = registry.get(t_name) or extras.get(t_name)
+                if tool is None:
+                    logger.warning(
+                        f"Subagent '{name}' references unknown tool '{t_name}' "
+                        "(not in the default registry and not an available tool)"
+                    )
+                    continue
+                if tool.name in seen:
+                    continue
+                custom_tools.append(tool)
+                seen.add(tool.name)
+
+        if tool_names and not custom_tools:
+            logger.warning(
+                f"Subagent '{name}' declared tools {list(tool_names)} but none "
+                "resolved — the sub-agent will have no tools at all"
+            )
 
         return cls(
             name=name,
@@ -753,6 +793,10 @@ class AgentTool(BaseTool[str]):
             custom_system_prompt=system_prompt,
             callbacks=callbacks or [],
             custom_tools=custom_tools,
+            # A non-empty tool_names list is an allowlist: the sub-agent gets
+            # exactly those tools and nothing else.
+            restrict_tools=bool(tool_names),
+            skill_names=skill_names or [],
         )
 
     def get_interruption_message(self, task: str, **kwargs: Any) -> str:
