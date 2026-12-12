@@ -83,7 +83,14 @@ kader
 
 # Or using uv run
 uv run python -m cli
+
+# Run a harness described by a YAML file (plain output, no fancy UI)
+kader run --yaml my-harness.yaml "Do a thing"
+kader run --yaml my-harness.yaml       # plain stdin loop
 ```
+
+See [Harness](core-framework/harness.md) for the YAML schema and how to build
+your own harness in Python.
 
 ## Updating Kader
 
@@ -141,5 +148,6 @@ Once the CLI is running:
 ## Next Steps
 
 - [Core Framework Documentation](core-framework/index.md) - Learn about agents, providers, and tools
+- [Harness](core-framework/harness.md) - Build a harness in Python or run one from YAML
 - [CLI Reference](cli/index.md) - Detailed CLI commands and features
 - [Configuration Guide](configuration.md) - Environment variables and YAML config

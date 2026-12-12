@@ -15,6 +15,7 @@ The `kader` command-line tool provides one-shot operations without entering an i
 | `kader init` | Initialize `.kader` directory and generate KADER.md |
 | `kader model` | Show and switch LLM models (supports `--agent main\|sub`) |
 | `kader sessions` | List saved sessions and resume one (supports `--resume <id>`) |
+| `kader run --yaml FILE [QUERY]` | Run a harness described by a YAML file (plain output, no fancy UI) |
 | `kader update` | Check for and install updates |
 | `kader connect` | Connect an LLM provider by setting its API key (supports `--provider`) |
 | `kader --version` / `-v` | Show the installed version |
@@ -85,6 +86,39 @@ kader sessions -r <session-id>
 ```
 
 Sessions are read from `~/.kader/memory/sessions.json.lock` and displayed in a Rich table sorted by creation date (newest first). Selecting a session launches the interactive Kader CLI with that session loaded.
+
+### kader run
+
+Run a harness described by a YAML file — plain text output, no Rich panels, no
+prompt_toolkit, no menus:
+
+```bash
+kader run --yaml harness.yaml "review the last commit"   # one-shot query
+kader run --yaml harness.yaml                            # plain stdin loop
+```
+
+- Every key in the file overrides `~/.kader/settings.json` for that run and is
+  never written back; omitted keys keep their settings value.
+- The harness' project is the YAML file's directory, so project-level `.kader`
+  content (sub-agents, skills, commands, custom tools, callbacks) is found in
+  the closest `.kader` at or above it — launch it from anywhere. The runner
+  prints what it resolved:
+
+  ```
+  [harness] project=/…/examples/harness_yaml (.kader=/…/.kader)
+  [harness] planner=google:gemini-2.5-pro executor=ollama:glm-5:cloud
+  [harness] persistence=False interrupt_before_tool=True
+  [harness] default_executor=True
+  ```
+
+- Tool calls are approved with `y/n` on stdin; when stdin is not a terminal
+  they are rejected instead of running unattended.
+- Invalid files fail fast: unknown keys, wrong types, unknown providers,
+  missing files and malformed YAML are reported together and the command
+  exits non-zero.
+
+The full schema and a runnable example (`examples/harness_yaml/`) are on the
+[Harness](../core-framework/harness.md) page.
 
 ## Interactive CLI
 
@@ -174,6 +208,15 @@ automatically without overriding your Kader skills.
 
 Use `/skills` to list all available skills.
 
+`./.kader/skills/` is resolved from the **harness' project directory** (for a
+YAML harness that is the directory of the YAML file, so `kader run` finds the
+skills shipped next to the config no matter where you launch it from).
+
+Skills are **not** part of a sub-agent's `tools` allowlist: a sub-agent only
+gets a skills tool when it declares a `skills:` list in its YAML, restricted to
+exactly those skills. The built-in `executor` and `/command` agents always get
+every available skill.
+
 ### Skill File Format
 
 ```yaml
@@ -195,6 +238,10 @@ Subagents are specialized agents that the planner can delegate tasks to. They ar
 - `./.kader/subagents/` — Project-level subagents (always enabled)
 - `~/.kader/subagents/` — User-level subagents (gated by settings.json)
 
+The project directory is the harness' project: the current directory for the
+interactive CLI, and the YAML file's directory for `kader run --yaml` (so a
+harness carries its sub-agents with it).
+
 ### Subagent File Format
 
 ```yaml
@@ -203,10 +250,16 @@ objective: Use for code review tasks including analyzing code quality,
   finding bugs, and suggesting improvements
 system_prompt: |
   You are an expert code reviewer...
+# A non-empty `tools` list is a strict allowlist: the sub-agent gets exactly
+# these tools and nothing else (no read_file, no shell, no web unless listed).
+# An empty/omitted list grants every standard tool.
 tools:
   - read_file
   - grep
   - glob
+# Skills are configured separately: absent = no skills at all.
+skills:
+  - contributing-to-kader
 ```
 
 ### User-Level Subagent Configuration
@@ -375,7 +428,7 @@ Custom tools can be assigned to specific agents:
 }
 ```
 
-Agent options: `planner` | `executor` | `both` (default)
+Agent options: `planner` | `executor` | `both` (default) | `subagent` (never handed to the planner or executors — only referenced by sub-agents that list it in their `tools`)
 
 **For project-level tools** (in tool directory):
 Create an `agent.json` file in the tool directory:
@@ -421,7 +474,7 @@ User-level tools must be explicitly enabled in `~/.kader/settings.json`:
 
 - `name`: The filename (without `.py` extension) containing the tool class, or `module.ClassName`
 - `enabled`: `"true"` to enable, `"false"` to disable
-- `agent`: `"planner"`, `"executor"`, or `"both"`
+- `agent`: `"planner"`, `"executor"`, `"both"`, or `"subagent"` (only referenced by sub-agents)
 
 ### Project-Level Tools
 
@@ -579,7 +632,9 @@ User preferences are stored in `~/.kader/settings.json`, auto-created on first r
   "main-agent-model": "glm-5:cloud",
   "sub-agent-model": "glm-5:cloud",
   "auto-update": false,
-  "callbacks": []
+  "callbacks": [],
+  "use_persistence": false,
+  "interrupt_before_tool": true
 }
 ```
 
@@ -595,6 +650,12 @@ Settings update automatically when switching models via `/models`. The `~/.kader
 | `sub-agent-model`     | Model name for executor sub-agents     | `glm-5:cloud` |
 | `auto-update`         | Automatically update Kader on startup  | `false`       |
 | `callbacks`           | List of user-level callbacks to enable | `[]`          |
+| `use_persistence`     | Persist conversations (unless a harness pins it in code) | `false` |
+| `interrupt_before_tool` | Ask before running tools (unless a harness pins it in code) | `true` |
+
+The interactive CLI always persists sessions (`use_persistence = True` in
+code) and takes `interrupt_before_tool` from this file, so set
+`"interrupt_before_tool": false` to stop asking before every tool run.
 
 ### Auto-Update
 

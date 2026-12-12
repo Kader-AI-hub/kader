@@ -19,11 +19,13 @@ Kader is an intelligent coding agent designed to assist with software developmen
 - **Callback System** - Hook into agent execution for logging, monitoring, and modification
 - **Planner-Executor Framework** - Sophisticated reasoning and acting architecture
 - **Agent Skills** - Modular skill system for specialized domain knowledge
+- **Harness Architecture** - UI-agnostic runtime (`kader.harness`) with pluggable UIs: the terminal CLI, headless runners, or a harness declared in YAML and run with `kader run --yaml`
 
 ## Quick Links
 
 - [Getting Started Guide](guide.md) - Installation and basic usage
 - [Core Framework](core-framework/index.md) - Framework documentation for developers
+- [Harness](core-framework/harness.md) - Build your own harness (code or YAML)
 - [CLI Reference](cli/index.md) - Command-line interface documentation
 - [Configuration](configuration.md) - Environment variables and YAML config
 
@@ -44,6 +46,10 @@ kader sessions
 kader update
 kader connect
 
+# Run a harness described by a YAML file (plain output, no fancy UI)
+kader run --yaml my-harness.yaml "Do a thing"
+kader run --yaml my-harness.yaml            # plain stdin loop
+
 # Or clone and run directly
 git clone https://github.com/Kader-AI-hub/kader.git
 cd kader
@@ -57,12 +63,13 @@ uv run python -m cli
 
 ```
 kader/
-├── cli/                    # Interactive command-line interface
+├── cli/                    # Terminal harness (thin shell over kader/harness)
 ├── examples/              # Example implementations
 ├── kader/                 # Core framework
 │   ├── agent/            # Agent implementations
 │   ├── callbacks/       # Callback system for agent lifecycle hooks
 │   ├── cli/             # Core CLI (kader command-line interface)
+│   ├── harness/         # Harness runtime (settings, sessions, commands, YAML)
 │   ├── memory/          # Memory management
 │   ├── providers/       # LLM providers
 │   ├── prompts/         # Prompt templates

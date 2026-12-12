@@ -13,6 +13,7 @@ Kader is a flexible framework that enables developers to create AI agents capabl
 - **Tool System**: Build custom tools with automatic schema generation for any LLM provider
 - **Memory Management**: Persistent sessions, conversation history with sliding windows, and state management
 - **Workflows**: Planner-Executor pattern for complex multi-step tasks
+- **Harness**: A UI-agnostic runtime around the workflow (settings, sessions, commands, project `.kader` discovery) with pluggable UIs — terminal, headless or YAML-driven
 
 ## Core Concepts
 
@@ -75,6 +76,7 @@ conv_mgr.add_message(Message.user("Hello"))
 
 ## Documentation Sections
 
+- [Harness](harness.md) - The runtime shell around a workflow: settings, sessions, commands, project `.kader` discovery, YAML harnesses
 - [Agents](agents.md) - BaseAgent, ReActAgent, PlanningAgent
 - [Providers](providers.md) - Ollama, Google, Anthropic, Mistral, OpenAI-compatible
 - [Tools](tools.md) - Built-in tools and custom tool creation
