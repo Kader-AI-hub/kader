@@ -5,6 +5,7 @@ from .base import (
     ModelConfig,
     ModelInfo,
     ReasoningEffort,
+    find_pricing,
     resolve_effort,
 )
 from .google import GoogleProvider
@@ -30,6 +31,7 @@ __all__ = [
     "OpenAIProviderConfig",
     "REASONING_EFFORT_LADDER",
     "ReasoningEffort",
+    "find_pricing",
     "get_spec",
     "list_agentic_models",
     "resolve_effort",

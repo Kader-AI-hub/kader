@@ -50,6 +50,10 @@ class LLMProviderFactory:
         provider = factory.create_provider("openrouter:anthropic/claude-3.5-sonnet")
         provider = factory.create_provider("opencode:claude-sonnet-4-5")
         provider = factory.create_provider("groq:llama-3.3-70b-versatile")
+
+    Endpoints can be overridden with ``<PROVIDER>_BASE_URL`` environment
+    variables (e.g. ``MOONSHOT_BASE_URL=https://api.moonshot.ai/v1`` for
+    Moonshot's international platform).
     """
 
     # Registered provider classes
@@ -213,6 +217,13 @@ class LLMProviderFactory:
         provider_config = cls.PROVIDER_CONFIGS.get(provider_name, {})
         env_key = provider_config.get("env_key", "OPENAI_API_KEY")
         base_url = provider_config.get("base_url")
+
+        # Allow overriding the endpoint per provider, e.g. Moonshot's
+        # international platform (https://api.moonshot.ai/v1) instead of the
+        # CN endpoint configured by default: MOONSHOT_BASE_URL=...
+        base_url_override = os.environ.get(f"{provider_name.upper()}_BASE_URL")
+        if base_url_override:
+            base_url = base_url_override
 
         # Get API key from environment
         api_key = os.environ.get(env_key)

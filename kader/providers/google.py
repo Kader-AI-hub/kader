@@ -27,6 +27,7 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
     resolve_effort,
 )
 from .model_catalog import get_spec
@@ -84,7 +85,68 @@ GEMINI_RETRY_CONFIG_ASYNC = retry.AsyncRetry(
 )
 
 # Pricing data for Gemini models (per 1M tokens, in USD)
+# Source: https://ai.google.dev/pricing - verified 2026-12-10
+# Gemini 4 output prices include thinking tokens; thinking cannot be disabled.
 GEMINI_PRICING: dict[str, ModelPricing] = {
+    # Gemini 4 family (agentic frontier; implicit caching only)
+    "gemini-4-carbon": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "gemini-4-neon": ModelPricing(
+        input_cost_per_million=3.00,
+        output_cost_per_million=15.00,
+        cached_input_cost_per_million=0.15,
+    ),
+    "gemini-4-hydrogen": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=7.50,
+        cached_input_cost_per_million=0.075,
+    ),
+    # Deprecated 2026-12-01; calls auto-route to Carbon from 2026-12-15
+    "gemini-4-argon": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    # Gemini 3.x family. 3.8 Flash intro pricing ($0.75/$3.75) runs through
+    # 2026-12-31 and then moves to $1.50/$7.50.
+    "gemini-3.8-flash": ModelPricing(
+        input_cost_per_million=0.75,
+        output_cost_per_million=3.75,
+        cached_input_cost_per_million=0.075,
+    ),
+    "gemini-3.5-flash": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=9.00,
+        cached_input_cost_per_million=0.15,
+    ),
+    "gemini-3.5-flash-lite": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=2.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "gemini-3-flash": ModelPricing(
+        input_cost_per_million=0.50,
+        output_cost_per_million=3.00,
+        cached_input_cost_per_million=0.05,
+    ),
+    "gemini-3.1-flash-lite": ModelPricing(
+        input_cost_per_million=0.25,
+        output_cost_per_million=1.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    # Gemini 3.1 Pro steps up above 200K input
+    "gemini-3.1-pro": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=12.00,
+        cached_input_cost_per_million=0.20,
+        long_context_threshold_tokens=200_000,
+        long_context_input_cost_per_million=4.00,
+        long_context_output_cost_per_million=18.00,
+    ),
+    # Gemini 2.5 / 2.0 generation (still served; legacy)
     "gemini-2.5-flash": ModelPricing(
         input_cost_per_million=0.15,
         output_cost_per_million=0.60,
@@ -777,15 +839,8 @@ class GoogleProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
-        # Try to find exact pricing, then fall back to base model name
-        pricing = GEMINI_PRICING.get(self._model)
-
-        if not pricing:
-            # Try to match by prefix (e.g., "gemini-2.5-flash-preview" -> "gemini-2.5-flash")
-            for model_prefix, model_pricing in GEMINI_PRICING.items():
-                if self._model.startswith(model_prefix):
-                    pricing = model_pricing
-                    break
+        # Try to find exact pricing, then fall back to prefix matching
+        pricing = find_pricing(GEMINI_PRICING, self._model)
 
         if not pricing:
             # Default to gemini-2.5-flash pricing if unknown model
@@ -827,7 +882,7 @@ class GoogleProvider(BaseLLMProvider):
                 provider="google",
                 context_window=getattr(model_info, "input_token_limit", 0) or 128000,
                 max_output_tokens=getattr(model_info, "output_token_limit", None),
-                pricing=GEMINI_PRICING.get(self._model),
+                pricing=find_pricing(GEMINI_PRICING, self._model),
                 supports_tools=True,
                 supports_streaming=True,
                 supports_json_mode=True,

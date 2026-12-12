@@ -24,14 +24,64 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
     resolve_effort,
 )
 from .model_catalog import get_spec
 
 # Pricing data for Anthropic Claude models (per 1M tokens, in USD)
-# Source: https://www.anthropic.com/pricing
+# Source: https://www.anthropic.com/pricing - verified 2026-12-12
+# Cache reads are billed at the cached rate, cache writes at 1.25x input
+# (5-minute retention; the 1-hour rate is 2x input).
 ANTHROPIC_PRICING: dict[str, ModelPricing] = {
-    # Claude 4 series
+    # Current generation (adaptive thinking: reasoning bills as output)
+    "claude-fable-5-2": ModelPricing(
+        input_cost_per_million=8.0,
+        output_cost_per_million=40.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=10.0,
+    ),
+    "claude-opus-5-5": ModelPricing(
+        input_cost_per_million=4.0,
+        output_cost_per_million=20.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=5.0,
+    ),
+    "claude-sonnet-5-5": ModelPricing(
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=2.50,
+    ),
+    # Haiku 5.5 steps up 5x for prompts above 100K tokens
+    "claude-haiku-5-5": ModelPricing(
+        input_cost_per_million=0.10,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.01,
+        cache_write_cost_per_million=0.125,
+        long_context_threshold_tokens=100_000,
+        long_context_input_cost_per_million=0.50,
+        long_context_output_cost_per_million=2.50,
+    ),
+    "claude-opus-5": ModelPricing(
+        input_cost_per_million=5.0,
+        output_cost_per_million=25.0,
+        cached_input_cost_per_million=0.50,
+        cache_write_cost_per_million=6.25,
+    ),
+    "claude-sonnet-5": ModelPricing(
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=2.50,
+    ),
+    "claude-haiku-4-5": ModelPricing(
+        input_cost_per_million=1.0,
+        output_cost_per_million=5.0,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=1.25,
+    ),
+    # Claude 4 generation
     "claude-opus-4-5": ModelPricing(
         input_cost_per_million=15.0,
         output_cost_per_million=75.0,
@@ -771,16 +821,7 @@ class AnthropicProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
-        pricing = ANTHROPIC_PRICING.get(self._model)
-
-        if not pricing:
-            # Try prefix matching (e.g., "claude-3-5-sonnet" prefix)
-            for model_key, model_pricing in ANTHROPIC_PRICING.items():
-                if self._model.startswith(model_key) or model_key.startswith(
-                    self._model
-                ):
-                    pricing = model_pricing
-                    break
+        pricing = find_pricing(ANTHROPIC_PRICING, self._model)
 
         if not pricing:
             # Default to Claude 3.5 Sonnet pricing if unknown model
@@ -823,7 +864,7 @@ class AnthropicProvider(BaseLLMProvider):
                     spec.context_window if spec and spec.context_window else 200000
                 ),
                 max_output_tokens=spec.max_output_tokens if spec else None,
-                pricing=ANTHROPIC_PRICING.get(self._model),
+                pricing=find_pricing(ANTHROPIC_PRICING, self._model),
                 supports_tools=True,
                 supports_streaming=True,
                 supports_json_mode=False,  # Anthropic uses tool_use for structured output

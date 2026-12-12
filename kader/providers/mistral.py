@@ -22,11 +22,36 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
 )
 
 # Pricing data for Mistral models (per 1M tokens, in USD)
-# Source: https://mistral.ai/technology/#pricing
+# Source: https://mistral.ai/technology/#pricing - verified 2026-12-12
 MISTRAL_PRICING: dict[str, ModelPricing] = {
+    # Mistral Large 4 (public preview, 2026-10-06)
+    "mistral-large-4": ModelPricing(
+        input_cost_per_million=1.36,
+        output_cost_per_million=4.18,
+        cached_input_cost_per_million=0.07,
+    ),
+    # Mistral Medium 3.5 (merged reasoning + coding line)
+    "mistral-medium-3-5": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=7.50,
+        cached_input_cost_per_million=0.15,
+    ),
+    # Mistral Small 4 (unified instruct + reason + code model)
+    "mistral-small-2603": ModelPricing(
+        input_cost_per_million=0.15,
+        output_cost_per_million=0.60,
+        cached_input_cost_per_million=0.015,
+    ),
+    # Mistral Large 3 (transitional value tier)
+    "mistral-large-3": ModelPricing(
+        input_cost_per_million=0.50,
+        output_cost_per_million=1.50,
+        cached_input_cost_per_million=0.05,
+    ),
     "mistral-large-latest": ModelPricing(
         input_cost_per_million=2.0,
         output_cost_per_million=6.0,
@@ -490,21 +515,8 @@ class MistralProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
-        # Try to find exact pricing, then fall back to pattern matching
-        pricing = MISTRAL_PRICING.get(self._model)
-
-        if not pricing:
-            # Try to match by prefix (e.g., "mistral-large-2411" -> "mistral-large-latest")
-            for model_pattern, model_pricing in MISTRAL_PRICING.items():
-                base_name = (
-                    model_pattern.replace("-latest", "")
-                    .replace("-2411", "")
-                    .replace("-2503", "")
-                    .replace("-2501", "")
-                )
-                if self._model.startswith(base_name):
-                    pricing = model_pricing
-                    break
+        # Try to find exact pricing, then fall back to prefix matching
+        pricing = find_pricing(MISTRAL_PRICING, self._model)
 
         if not pricing:
             # Default to mistral-small pricing if unknown model
@@ -535,7 +547,7 @@ class MistralProvider(BaseLLMProvider):
                             context_window=getattr(model, "max_context_length", 32768)
                             or 32768,
                             max_output_tokens=getattr(model, "max_tokens", None),
-                            pricing=MISTRAL_PRICING.get(self._model),
+                            pricing=find_pricing(MISTRAL_PRICING, self._model),
                             supports_tools=True,
                             supports_streaming=True,
                             supports_json_mode=True,

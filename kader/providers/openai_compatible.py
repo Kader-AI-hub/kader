@@ -26,6 +26,7 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
     resolve_effort,
 )
 from .model_catalog import get_spec
@@ -70,8 +71,73 @@ def _generate_session_id() -> str:
 
 
 # Pricing data for OpenAI models (per 1M tokens, in USD)
-# Source: https://openai.com/pricing
+# Source: https://openai.com/pricing - verified 2026-12-12
+# Note: GPT-5, GPT-5.1 and the GPT-5.6 family were shut down on 2026-12-11.
 OPENAI_PRICING: dict[str, ModelPricing] = {
+    # GPT-6.x reasoning models (reasoning tokens bill at the output rate)
+    "gpt-6.3-astra": ModelPricing(
+        input_cost_per_million=8.00,
+        output_cost_per_million=40.00,
+        cached_input_cost_per_million=0.40,
+        cache_write_cost_per_million=10.00,  # 30-min retention (12h: $20)
+        long_context_threshold_tokens=272_000,
+        long_context_input_cost_per_million=16.00,
+        long_context_output_cost_per_million=60.00,
+    ),
+    "gpt-6.2-astra": ModelPricing(
+        input_cost_per_million=8.00,
+        output_cost_per_million=40.00,
+        cached_input_cost_per_million=0.40,
+        cache_write_cost_per_million=10.00,
+        long_context_threshold_tokens=272_000,
+        long_context_input_cost_per_million=16.00,
+        long_context_output_cost_per_million=60.00,
+    ),
+    "gpt-6.2-sol": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=2.50,
+        long_context_threshold_tokens=272_000,
+        long_context_input_cost_per_million=4.00,
+        long_context_output_cost_per_million=15.00,
+    ),
+    "gpt-6.1-sol": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=2.50,
+        long_context_threshold_tokens=272_000,
+        long_context_input_cost_per_million=4.00,
+        long_context_output_cost_per_million=15.00,
+    ),
+    "gpt-6-sol": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=2.50,
+        long_context_threshold_tokens=272_000,
+        long_context_input_cost_per_million=4.00,
+        long_context_output_cost_per_million=15.00,
+    ),
+    "gpt-6.1-terra": ModelPricing(
+        input_cost_per_million=1.00,
+        output_cost_per_million=5.00,
+        cached_input_cost_per_million=0.05,
+        cache_write_cost_per_million=1.25,
+    ),
+    "gpt-6-luna": ModelPricing(
+        input_cost_per_million=0.10,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.01,
+        cache_write_cost_per_million=0.125,
+    ),
+    # Codex code-review model (legacy)
+    "gpt-5.3-codex": ModelPricing(
+        input_cost_per_million=1.75,
+        output_cost_per_million=14.00,
+        cached_input_cost_per_million=0.175,
+    ),
     # GPT-4o models
     "gpt-4o": ModelPricing(
         input_cost_per_million=2.50,
@@ -126,7 +192,7 @@ OPENAI_PRICING: dict[str, ModelPricing] = {
 }
 
 # Pricing data for Moonshot AI models (per 1M tokens, in USD)
-# Source: https://platform.moonshot.cn/docs/pricing
+# Source: https://platform.moonshot.cn/docs/pricing - verified 2026-12-08
 MOONSHOT_PRICING: dict[str, ModelPricing] = {
     "moonshot-v1-8k": ModelPricing(
         input_cost_per_million=0.50,
@@ -140,6 +206,37 @@ MOONSHOT_PRICING: dict[str, ModelPricing] = {
         input_cost_per_million=2.00,
         output_cost_per_million=2.00,
     ),
+    # Kimi K3 generation (thinking is always on: reasoning bills as output)
+    "kimi-k3.1-pro": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "kimi-k3.1-pro-highspeed": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "kimi-k3": ModelPricing(
+        input_cost_per_million=3.00,
+        output_cost_per_million=15.00,
+        cached_input_cost_per_million=0.30,
+    ),
+    "kimi-k2.7-code": ModelPricing(
+        input_cost_per_million=0.95,
+        output_cost_per_million=4.00,
+        cached_input_cost_per_million=0.19,
+    ),
+    "kimi-k2.7-code-highspeed": ModelPricing(
+        input_cost_per_million=1.90,
+        output_cost_per_million=8.00,
+        cached_input_cost_per_million=0.38,
+    ),
+    "kimi-k2.6": ModelPricing(
+        input_cost_per_million=0.95,
+        output_cost_per_million=4.00,
+        cached_input_cost_per_million=0.16,
+    ),
     "kimi-k2.5": ModelPricing(
         input_cost_per_million=1.50,
         output_cost_per_million=1.50,
@@ -147,8 +244,58 @@ MOONSHOT_PRICING: dict[str, ModelPricing] = {
 }
 
 # Pricing data for Z.ai models (GLM series) (per 1M tokens, in USD)
-# Source: https://open.bigmodel.cn/pricing
+# Source: https://docs.z.ai - verified 2026-12-08/12
 ZAI_PRICING: dict[str, ModelPricing] = {
+    # GLM-5.3 generation (thinking is always on: reasoning bills as output)
+    "glm-5.3": ModelPricing(
+        input_cost_per_million=1.40,
+        output_cost_per_million=4.40,
+        cached_input_cost_per_million=0.26,
+    ),
+    "glm-5.3-flash": ModelPricing(
+        input_cost_per_million=0.15,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "glm-5.3-flashx": ModelPricing(
+        input_cost_per_million=0.37,
+        output_cost_per_million=1.25,
+    ),
+    "glm-5.2": ModelPricing(
+        input_cost_per_million=1.40,
+        output_cost_per_million=4.40,
+        cached_input_cost_per_million=0.26,
+    ),
+    "glm-5.1": ModelPricing(
+        input_cost_per_million=1.40,
+        output_cost_per_million=4.40,
+        cached_input_cost_per_million=0.26,
+    ),
+    # GLM-4.x generation
+    "glm-4.7": ModelPricing(
+        input_cost_per_million=0.60,
+        output_cost_per_million=2.20,
+        cached_input_cost_per_million=0.11,
+    ),
+    "glm-4.6": ModelPricing(
+        input_cost_per_million=0.60,
+        output_cost_per_million=2.20,
+        cached_input_cost_per_million=0.11,
+    ),
+    "glm-4.5-air": ModelPricing(
+        input_cost_per_million=0.20,
+        output_cost_per_million=1.10,
+        cached_input_cost_per_million=0.03,
+    ),
+    "glm-4.7-flash": ModelPricing(
+        input_cost_per_million=0.00,
+        output_cost_per_million=0.00,
+    ),
+    "glm-4.5-flash": ModelPricing(
+        input_cost_per_million=0.00,
+        output_cost_per_million=0.00,
+    ),
+    # Legacy entries kept for older model ids
     "glm-5": ModelPricing(
         input_cost_per_million=1.00,
         output_cost_per_million=1.00,
@@ -172,9 +319,70 @@ ZAI_PRICING: dict[str, ModelPricing] = {
 }
 
 # Pricing data for OpenRouter models (per 1M tokens, in USD)
-# Source: https://openrouter.ai/docs#pricing
-# Note: OpenRouter adds a small fee on top of base provider pricing
+# Source: https://openrouter.ai/docs#pricing - verified 2026-12-08
+# Note: OpenRouter lists provider prices at zero markup; the fee is charged on
+# credit purchases (5.5% by card) rather than per token.
 OPENROUTER_PRICING: dict[str, ModelPricing] = {
+    # Current agentic frontier models
+    "openai/gpt-6.3-astra": ModelPricing(
+        input_cost_per_million=8.00,
+        output_cost_per_million=40.00,
+        cached_input_cost_per_million=0.40,
+    ),
+    "openai/gpt-6.2-sol": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.10,
+    ),
+    "anthropic/claude-opus-5-5": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "anthropic/claude-sonnet-5-5": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.10,
+    ),
+    "anthropic/claude-opus-4-5": ModelPricing(
+        input_cost_per_million=5.00,
+        output_cost_per_million=25.00,
+    ),
+    "google/gemini-4-neon": ModelPricing(
+        input_cost_per_million=3.00,
+        output_cost_per_million=15.00,
+        cached_input_cost_per_million=0.15,
+    ),
+    "google/gemini-4-carbon": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "google/gemini-4-hydrogen": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=7.50,
+        cached_input_cost_per_million=0.075,
+    ),
+    "z-ai/glm-5.3": ModelPricing(
+        input_cost_per_million=1.40,
+        output_cost_per_million=4.40,
+        cached_input_cost_per_million=0.26,
+    ),
+    "z-ai/glm-5.3-flash": ModelPricing(
+        input_cost_per_million=0.15,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "moonshotai/kimi-k3.1-pro": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "moonshotai/kimi-k2.7-code": ModelPricing(
+        input_cost_per_million=0.95,
+        output_cost_per_million=4.00,
+        cached_input_cost_per_million=0.19,
+    ),
     # Anthropic models via OpenRouter
     "anthropic/claude-3.5-sonnet": ModelPricing(
         input_cost_per_million=3.00,
@@ -317,8 +525,79 @@ OPENROUTER_PRICING: dict[str, ModelPricing] = {
 }
 
 # Pricing data for OpenCode Zen models (per 1M tokens, in USD)
-# Source: https://opencode.ai/zen/pricing
+# Source: https://opencode.ai/zen - verified 2026-12-08
 OPENCODE_PRICING: dict[str, ModelPricing] = {
+    # Current agentic models on Zen (Console/PAYG prices)
+    "glm-5.3": ModelPricing(
+        input_cost_per_million=0.56,  # 60% off the $1.40/$4.40 list price
+        output_cost_per_million=1.76,
+        cached_input_cost_per_million=0.104,
+    ),
+    "glm-5.3-flash": ModelPricing(
+        input_cost_per_million=0.15,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "deepseek-v4.1-flash": ModelPricing(
+        input_cost_per_million=0.12,  # 60% off the $0.30/$1.20 list price
+        output_cost_per_million=0.48,
+        cached_input_cost_per_million=0.0024,
+    ),
+    "deepseek-v4-pro": ModelPricing(
+        input_cost_per_million=1.74,
+        output_cost_per_million=3.48,
+        cached_input_cost_per_million=0.145,
+    ),
+    "kimi-k3.1-pro": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=10.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "kimi-k3": ModelPricing(
+        input_cost_per_million=3.00,
+        output_cost_per_million=15.00,
+        cached_input_cost_per_million=0.30,
+    ),
+    "qwen3.8-max": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=6.00,
+    ),
+    "minimax-m3": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=1.20,
+        cached_input_cost_per_million=0.06,
+    ),
+    "mistral-large-4": ModelPricing(
+        input_cost_per_million=0.68,  # 50% off the $1.36/$4.18 list price
+        output_cost_per_million=2.09,
+        cached_input_cost_per_million=0.07,
+    ),
+    # Gemini 3.8 Flash intro pricing runs through 2026-12-31, then $1.50/$7.50
+    "gemini-3.8-flash": ModelPricing(
+        input_cost_per_million=0.75,
+        output_cost_per_million=3.75,
+        cached_input_cost_per_million=0.075,
+    ),
+    "gemini-3.5-flash-lite": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=2.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "gpt-5.3-codex": ModelPricing(
+        input_cost_per_million=1.75,
+        output_cost_per_million=14.00,
+        cached_input_cost_per_million=0.175,
+    ),
+    "gpt-5.3-spark": ModelPricing(
+        input_cost_per_million=1.75,
+        output_cost_per_million=14.00,
+        cached_input_cost_per_million=0.175,
+    ),
+    "longcat-2.0": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=1.20,
+        cached_input_cost_per_million=0.006,
+    ),
     # Claude models
     "claude-opus-4-6": ModelPricing(
         input_cost_per_million=15.00,
@@ -348,16 +627,19 @@ OPENCODE_PRICING: dict[str, ModelPricing] = {
         input_cost_per_million=0.25,
         output_cost_per_million=1.25,
     ),
-    # Gemini models
+    # Gemini models (Google list prices; Gemini 3 Flash is $0.50/$3.00)
     "gemini-3-pro": ModelPricing(
         input_cost_per_million=1.25,
         output_cost_per_million=5.00,
     ),
     "gemini-3-flash": ModelPricing(
-        input_cost_per_million=0.075,
-        output_cost_per_million=0.30,
+        input_cost_per_million=0.50,
+        output_cost_per_million=3.00,
+        cached_input_cost_per_million=0.05,
     ),
     # GPT models
+    # GPT-5, GPT-5.1 and the GPT-5.6 family were shut down on 2026-12-11 and
+    # are no longer listed here; GPT-5.2 is the oldest GPT-5 line still served.
     "gpt-5.2": ModelPricing(
         input_cost_per_million=2.50,
         output_cost_per_million=10.00,
@@ -365,34 +647,6 @@ OPENCODE_PRICING: dict[str, ModelPricing] = {
     "gpt-5.2-codex": ModelPricing(
         input_cost_per_million=2.50,
         output_cost_per_million=10.00,
-    ),
-    "gpt-5.1": ModelPricing(
-        input_cost_per_million=2.00,
-        output_cost_per_million=8.00,
-    ),
-    "gpt-5.1-codex-max": ModelPricing(
-        input_cost_per_million=2.00,
-        output_cost_per_million=8.00,
-    ),
-    "gpt-5.1-codex": ModelPricing(
-        input_cost_per_million=1.50,
-        output_cost_per_million=6.00,
-    ),
-    "gpt-5.1-codex-mini": ModelPricing(
-        input_cost_per_million=0.50,
-        output_cost_per_million=2.00,
-    ),
-    "gpt-5": ModelPricing(
-        input_cost_per_million=1.50,
-        output_cost_per_million=6.00,
-    ),
-    "gpt-5-codex": ModelPricing(
-        input_cost_per_million=1.50,
-        output_cost_per_million=6.00,
-    ),
-    "gpt-5-nano": ModelPricing(
-        input_cost_per_million=0.10,
-        output_cost_per_million=0.40,
     ),
     # GLM models
     "glm-4.7": ModelPricing(
@@ -449,8 +703,14 @@ OPENCODE_PRICING: dict[str, ModelPricing] = {
 }
 
 # Pricing data for Groq models (per 1M tokens, in USD)
-# Source: https://groq.com/pricing
+# Source: https://groq.com/pricing - verified 2026-12-08
 GROQ_PRICING: dict[str, ModelPricing] = {
+    # Kimi K2 (open weights) at Groq latency
+    "moonshotai/kimi-k2": ModelPricing(
+        input_cost_per_million=1.00,
+        output_cost_per_million=3.00,
+        cached_input_cost_per_million=0.50,
+    ),
     # Llama 4 models
     "meta-llama/llama-4-scout-17b-16e-instruct": ModelPricing(
         input_cost_per_million=0.11,
@@ -1220,22 +1480,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         # Get pricing for detected provider
         provider_pricing = PROVIDER_PRICING.get(self._detected_provider, {})
-        pricing = provider_pricing.get(self._model)
+        pricing = find_pricing(provider_pricing, self._model)
 
         if not pricing:
-            # Try to find by model pattern matching
-            for model_id, model_pricing in provider_pricing.items():
-                # Remove version/date suffixes for matching
-                base_name = model_id.split("-")[:2]
-                if self._model.startswith("-".join(base_name)):
-                    pricing = model_pricing
-                    break
-
-        if not pricing:
-            # Try other providers as fallback
+            # Try other providers as fallback (model ids are unique enough)
             for provider_name, provider_prices in PROVIDER_PRICING.items():
-                if self._model in provider_prices:
-                    pricing = provider_prices[self._model]
+                if provider_name == self._detected_provider:
+                    continue
+                candidate = find_pricing(provider_prices, self._model)
+                if candidate:
+                    pricing = candidate
                     self._detected_provider = provider_name
                     break
 
@@ -1262,7 +1516,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         """
         # Get pricing from detected provider
         provider_pricing = PROVIDER_PRICING.get(self._detected_provider, {})
-        pricing = provider_pricing.get(self._model)
+        pricing = find_pricing(provider_pricing, self._model)
 
         # Catalog data (context window, reasoning, agentic) when known
         spec = get_spec(self._detected_provider, self._model)

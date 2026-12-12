@@ -501,6 +501,40 @@ class ModelInfo:
     capabilities: dict[str, Any] = field(default_factory=dict)
 
 
+def find_pricing(
+    pricing_table: dict[str, ModelPricing], model: str | None
+) -> ModelPricing | None:
+    """Look up pricing for a model id in a provider's pricing table.
+
+    Matches the exact id first, then the longest canonical id that either
+    prefixes the request (dated snapshots such as
+    ``gpt-6.3-astra-2026-12-11``) or is prefixed by it (partial ids).
+
+    Args:
+        pricing_table: Mapping of model id to pricing
+        model: The requested model id
+
+    Returns:
+        The matching ModelPricing, or None when the model is unknown
+    """
+    if not model:
+        return None
+    requested = model.lower()
+
+    for name, pricing in pricing_table.items():
+        if name.lower() == requested:
+            return pricing
+
+    matches = [
+        (name, pricing)
+        for name, pricing in pricing_table.items()
+        if requested.startswith(name.lower()) or name.lower().startswith(requested)
+    ]
+    if not matches:
+        return None
+    return max(matches, key=lambda item: len(item[0]))[1]
+
+
 class BaseLLMProvider(ABC):
     """
     Abstract base class for LLM providers.
