@@ -463,8 +463,7 @@ User-level tools must be explicitly enabled in `~/.kader/settings.json`:
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "tools": [
     { "name": "my_tool", "enabled": "true", "agent": "executor" },
     { "name": "other_tool", "enabled": "false", "agent": "both" }
@@ -627,10 +626,8 @@ User preferences are stored in `~/.kader/settings.json`, auto-created on first r
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "sub-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
-  "sub-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
+  "sub-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "auto-update": false,
   "callbacks": [],
   "use_persistence": false,
@@ -638,16 +635,14 @@ User preferences are stored in `~/.kader/settings.json`, auto-created on first r
 }
 ```
 
-Settings update automatically when switching models via `/models`. The `~/.kader/custom/callbacks` directory is also created automatically.
+Settings update automatically when switching models via `/models` — the model changes, the configured `thinking-effort` stays. The `~/.kader/custom/callbacks` directory is also created automatically.
 
 ### Available Settings
 
 | Field                 | Description                            | Default       |
 | --------------------- | -------------------------------------- | ------------- |
-| `main-agent-provider` | LLM provider for the planner agent     | `ollama`      |
-| `sub-agent-provider`  | LLM provider for executor sub-agents   | `ollama`      |
-| `main-agent-model`    | Model name for the planner agent       | `glm-5:cloud` |
-| `sub-agent-model`     | Model name for executor sub-agents     | `glm-5:cloud` |
+| `main-agent`          | Planner block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
+| `sub-agent`           | Executor block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
 | `auto-update`         | Automatically update Kader on startup  | `false`       |
 | `callbacks`           | List of user-level callbacks to enable | `[]`          |
 | `use_persistence`     | Persist conversations (unless a harness pins it in code) | `false` |

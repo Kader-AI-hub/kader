@@ -188,16 +188,25 @@ def model_cmd(
     current_main = settings.get_main_model_string()
     current_sub = settings.get_sub_model_string()
 
+    def _with_effort(model_string: str, effort: str | None) -> str:
+        return (
+            f"{model_string}  [dim]· thinking: {effort}[/dim]"
+            if effort
+            else model_string
+        )
+
     # Step 1: Determine agent type
     if agent and agent.lower() in ("main", "sub"):
         agent_type = agent.lower()
     else:
         console.print()
         console.print(
-            f"  [dim]Current main agent model:[/dim] [bold]{current_main}[/bold]"
+            "  [dim]Current main agent model:[/dim] "
+            f"[bold]{_with_effort(current_main, settings.main_agent.thinking_effort)}[/bold]"
         )
         console.print(
-            f"  [dim]Current sub agent model:[/dim]  [bold]{current_sub}[/bold]"
+            "  [dim]Current sub agent model:[/dim]  "
+            f"[bold]{_with_effort(current_sub, settings.sub_agent.thinking_effort)}[/bold]"
         )
         console.print()
         console.print("  [bold]Which agent to update?[/bold]")

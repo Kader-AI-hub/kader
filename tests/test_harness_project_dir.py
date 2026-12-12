@@ -236,7 +236,7 @@ def test_workflow_receives_project_dirs(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         base_mod.LLMProviderFactory,
         "create_provider",
-        lambda model: object(),
+        lambda model, **kwargs: object(),
         raising=False,
     )
 

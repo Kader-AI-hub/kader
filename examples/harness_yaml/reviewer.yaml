@@ -45,11 +45,15 @@ use_persistence: false
 interrupt_before_tool: true
 use_default_executor: false
 
-# change planner/executor models
-main_agent_provider: opencode_go
-main_agent_model: glm-5.3-flash
-sub_agent_provider: opencode_go
-sub_agent_model: gpt-6-luna
+# change planner/executor models: one block per agent (provider, model and
+# optional thinking effort: none|minimal|low|medium|high|xhigh|max)
+main_agent:
+  provider: opencode_go
+  model: glm-5.3-flash
+  thinking_effort: medium
+sub_agent:
+  provider: opencode_go
+  model: gpt-6-luna
 
 # never write to the shared sessions metadata lock file
 valid_agent_ids: []

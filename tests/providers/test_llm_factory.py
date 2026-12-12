@@ -109,3 +109,27 @@ class TestAgenticModelsText:
         # the interactive listings for now.
         assert LLMProviderFactory.get_flat_agentic_models()
         assert LLMProviderFactory.is_agentic_model("openai:gpt-6.3-astra") is True
+
+
+class TestProviderConfig:
+    """Test cases for passing a ModelConfig through the factory."""
+
+    def test_create_provider_carries_thinking_effort(self):
+        """A configured effort becomes the provider's default config."""
+        from kader.providers.base import ModelConfig
+
+        provider = LLMProviderFactory.create_provider(
+            "ollama:llama3.2", config=ModelConfig(reasoning_effort="medium")
+        )
+
+        assert provider._default_config.reasoning_effort == "medium"
+
+        # ...and merges into the config a request actually runs with
+        merged = provider._merge_config(ModelConfig(temperature=0.3))
+        assert merged.reasoning_effort == "medium"
+        assert merged.temperature == 0.3
+
+    def test_create_provider_without_config_has_no_effort(self):
+        provider = LLMProviderFactory.create_provider("ollama:llama3.2")
+
+        assert provider._default_config.reasoning_effort is None

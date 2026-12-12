@@ -303,8 +303,7 @@ User-level callbacks must be explicitly enabled in `~/.kader/settings.json`:
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "callbacks": [
     {"name": "my_callback", "enabled": "true"},
     {"name": "other_callback", "enabled": "false"}
@@ -431,8 +430,7 @@ User-level tools must be explicitly enabled in `~/.kader/settings.json`:
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "tools": [
     {"name": "my_tool", "enabled": "true", "agent": "executor"},
     {"name": "other_tool", "enabled": "false", "agent": "both"}
@@ -526,10 +524,13 @@ kader run --yaml harness.yaml                            # plain stdin loop
 name: reviewer
 use_persistence: false
 interrupt_before_tool: true
-main_agent_provider: opencode_go
-main_agent_model: gpt-6-luna
-sub_agent_provider: opencode_go
-sub_agent_model: gpt-6-luna
+main_agent:
+  provider: opencode_go
+  model: gpt-6-luna
+  thinking_effort: medium      # optional
+sub_agent:
+  provider: opencode_go
+  model: gpt-6-luna
 valid_agent_ids: []
 # use_default_executor: false   # planner delegates only to .kader/subagents
 ```
@@ -572,10 +573,8 @@ Kader stores user preferences in `~/.kader/settings.json`. This file is created 
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "sub-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
-  "sub-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
+  "sub-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "auto-update": false,
   "callbacks": [],
   "tools": [],
@@ -584,21 +583,25 @@ Kader stores user preferences in `~/.kader/settings.json`. This file is created 
 }
 ```
 
-Settings are updated automatically when you switch models via `/models`. You can also edit the file directly. The `callbacks` and `tools` directories at `~/.kader/custom/callbacks` and `~/.kader/custom/tools` are also created automatically.
+Settings are updated automatically when you switch models via `/models` — the model changes, the configured `thinking-effort` stays. You can also edit the file directly. The `callbacks` and `tools` directories at `~/.kader/custom/callbacks` and `~/.kader/custom/tools` are also created automatically.
 
 ### Available Settings
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| `main-agent-provider` | LLM provider for the planner agent | `ollama` |
-| `sub-agent-provider` | LLM provider for executor sub-agents | `ollama` |
-| `main-agent-model` | Model name for the planner agent | `glm-5:cloud` |
-| `sub-agent-model` | Model name for executor sub-agents | `glm-5:cloud` |
+| `main-agent` | Planner block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
+| `sub-agent` | Executor block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
 | `auto-update` | Automatically update Kader on startup | `false` |
 | `callbacks` | List of user-level callbacks to enable | `[]` |
 | `tools` | List of user-level custom tools to enable | `[]` |
 | `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
 | `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
+
+`thinking-effort` is optional (`none` · `minimal` · `low` · `medium` ·
+`high` · `xhigh` · `max`) and sets how hard each agent reasons; when a model
+does not support the level you ask for, Kader clamps it to the nearest one it
+does and logs a warning. The older flat keys (`main-agent-provider` and
+friends) are still read and rewritten into blocks on the next start.
 
 The interactive CLI always persists sessions (`use_persistence = True` in
 code) and takes `interrupt_before_tool` from this file, so set

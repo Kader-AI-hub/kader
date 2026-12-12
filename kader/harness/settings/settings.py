@@ -1,34 +1,50 @@
 """Kader CLI Settings management.
 
 Provides a dataclass for validating and persisting user settings in
-~/.kader/settings.json, including model and provider preferences for
-the main (planner) and sub (executor) agents.
+~/.kader/settings.json, including the per-agent model block (provider,
+model and thinking effort) for the main (planner) and sub (executor)
+agents.
+
+The JSON shape is one block per agent::
+
+    {
+      "main-agent": {"provider": "ollama", "model": "glm-5:cloud",
+                     "thinking-effort": "medium"},
+      "sub-agent":  {"provider": "ollama", "model": "glm-5:cloud"}
+    }
+
+The pre-block flat keys (``main-agent-provider`` and friends) are still
+*read* — with a warning — and are rewritten into blocks by
+:func:`migrate_settings`, which runs on every CLI start.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
 from loguru import logger
 
+from kader.providers.base import REASONING_EFFORT_LADDER
 from kader.providers.llm_factory import LLMProviderFactory
 
 VALID_PROVIDERS: set[str] = set(LLMProviderFactory.PROVIDERS.keys())
+
+#: Reasoning effort values accepted in ``thinking-effort``. Requesting a level
+#: a particular model does not support is fine: providers clamp it at request
+#: time (see :func:`kader.providers.base.resolve_effort`).
+VALID_REASONING_EFFORTS: tuple[str, ...] = REASONING_EFFORT_LADDER
 
 # Defaults matching the current DEFAULT_MODEL = "glm-5:cloud" (ollama)
 _DEFAULT_PROVIDER = "ollama"
 _DEFAULT_MAIN_MODEL = "glm-5:cloud"
 _DEFAULT_SUB_MODEL = "glm-5:cloud"
 
-# Mapping between JSON hyphenated keys and Python snake_case fields
+# Mapping between JSON hyphenated keys and Python snake_case fields for the
+# scalar/list settings. The per-agent blocks are handled by AgentModelSpec.
 _JSON_KEY_MAP: dict[str, str] = {
-    "main-agent-provider": "main_agent_provider",
-    "sub-agent-provider": "sub_agent_provider",
-    "main-agent-model": "main_agent_model",
-    "sub-agent-model": "sub_agent_model",
     "auto-update": "auto_update",
     "callbacks": "callbacks",
     "tools": "tools",
@@ -39,16 +55,153 @@ _JSON_KEY_MAP: dict[str, str] = {
 
 _FIELD_KEY_MAP: dict[str, str] = {v: k for k, v in _JSON_KEY_MAP.items()}
 
+# Per-agent block: KaderSettings attribute -> JSON key of the nested block
+_AGENT_BLOCK_JSON_KEY: dict[str, str] = {
+    "main_agent": "main-agent",
+    "sub_agent": "sub-agent",
+}
+
+# Legacy flat keys that used to hold the same information. They are read as a
+# fallback and removed by migrate_settings().
+_FLAT_AGENT_JSON_KEY: dict[str, dict[str, str]] = {
+    "main_agent": {
+        "provider": "main-agent-provider",
+        "model": "main-agent-model",
+    },
+    "sub_agent": {
+        "provider": "sub-agent-provider",
+        "model": "sub-agent-model",
+    },
+}
+
 
 @dataclass
+class AgentModelSpec:
+    """Provider, model and thinking effort for one agent, as a single block.
+
+    Attributes:
+        provider: LLM provider name (validated against ``VALID_PROVIDERS``).
+        model: Model identifier for the provider.
+        thinking_effort: Reasoning/thinking effort, one of
+            ``VALID_REASONING_EFFORTS``. ``None`` means "let the model use
+            its own default".
+    """
+
+    provider: str | None = None
+    model: str | None = None
+    thinking_effort: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate provider and effort values after initialisation."""
+        if self.provider and self.provider not in VALID_PROVIDERS:
+            raise ValueError(
+                f"Invalid provider '{self.provider}'. "
+                f"Valid providers: {sorted(VALID_PROVIDERS)}"
+            )
+        if self.thinking_effort and (
+            self.thinking_effort not in VALID_REASONING_EFFORTS
+        ):
+            raise ValueError(
+                f"Invalid thinking_effort '{self.thinking_effort}'. "
+                f"Valid values: {', '.join(VALID_REASONING_EFFORTS)}"
+            )
+
+    # ── Derived values ───────────────────────────────────────────────
+
+    @property
+    def model_string(self) -> str | None:
+        """Return the ``provider:model`` string, or whichever part is set."""
+        if self.provider and self.model:
+            return f"{self.provider}:{self.model}"
+        return self.model or self.provider or None
+
+    def overlay(self, override: "AgentModelSpec | None") -> "AgentModelSpec":
+        """Return a copy where every non-``None`` field of *override* wins.
+
+        This is the "declared value wins, otherwise keep what we had" rule
+        used to merge harness/code declarations over settings.json.
+
+        Args:
+            override: Spec whose set fields take precedence, or None.
+
+        Returns:
+            A new AgentModelSpec with the merged values.
+        """
+        if override is None:
+            return replace(self)
+        return AgentModelSpec(
+            provider=(
+                override.provider if override.provider is not None else self.provider
+            ),
+            model=override.model if override.model is not None else self.model,
+            thinking_effort=(
+                override.thinking_effort
+                if override.thinking_effort is not None
+                else self.thinking_effort
+            ),
+        )
+
+    # ── JSON serialisation ───────────────────────────────────────────
+
+    def to_json_dict(self) -> dict[str, Any]:
+        """Return the block as a JSON dict (unset fields are omitted)."""
+        data: dict[str, Any] = {}
+        if self.provider:
+            data["provider"] = self.provider
+        if self.model:
+            data["model"] = self.model
+        if self.thinking_effort:
+            data["thinking-effort"] = self.thinking_effort
+        return data
+
+    @classmethod
+    def from_json_dict(cls, data: Any) -> "AgentModelSpec":
+        """Build a spec from a JSON block.
+
+        Unknown sub-keys are ignored with a warning (settings.json has always
+        been tolerant of unknown keys); invalid values raise ``ValueError``.
+
+        Args:
+            data: The raw block from settings.json.
+
+        Returns:
+            The parsed AgentModelSpec.
+
+        Raises:
+            ValueError: If the block is not a mapping or a value is invalid.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(
+                "agent block must be a mapping of "
+                "provider/model/thinking-effort, "
+                f"got {type(data).__name__}"
+            )
+
+        known = {"provider", "model", "thinking-effort"}
+        for key in data:
+            if key not in known:
+                logger.warning(f"Ignoring unknown key '{key}' in agent block")
+
+        return cls(
+            provider=data.get("provider"),
+            model=data.get("model"),
+            thinking_effort=data.get("thinking-effort"),
+        )
+
+
+@dataclass(init=False)
 class KaderSettings:
     """Persistent user settings for Kader CLI.
 
+    Each agent is stored as one :class:`AgentModelSpec` block (provider,
+    model, thinking effort). The historical flat attributes
+    (``main_agent_provider`` and friends) remain available as properties so
+    existing code and tests keep working; they read and write the block.
+
     Attributes:
-        main_agent_provider: LLM provider name for the planner agent.
-        sub_agent_provider: LLM provider name for executor sub-agents.
-        main_agent_model: Model identifier for the planner agent.
-        sub_agent_model: Model identifier for executor sub-agents.
+        main_agent: Provider/model/thinking-effort block for the planner.
+        sub_agent: Provider/model/thinking-effort block for executor
+            sub-agents.
         auto_update: Whether to automatically update Kader on startup.
         callbacks: List of user-level callbacks to enable.
                    Format: [{"name": "module.ClassName", "enabled": "true/false"}]
@@ -64,38 +217,143 @@ class KaderSettings:
 
     VALID_PROVIDERS: ClassVar[set[str]] = VALID_PROVIDERS
 
-    main_agent_provider: str = field(default=_DEFAULT_PROVIDER)
-    sub_agent_provider: str = field(default=_DEFAULT_PROVIDER)
-    main_agent_model: str = field(default=_DEFAULT_MAIN_MODEL)
-    sub_agent_model: str = field(default=_DEFAULT_SUB_MODEL)
-    auto_update: bool = field(default=False)
-    callbacks: list[dict[str, Any]] = field(default_factory=list)
-    tools: list[dict[str, Any]] = field(default_factory=list)
-    subagents: list[dict[str, Any]] = field(default_factory=list)
-    use_persistence: bool = field(default=False)
-    interrupt_before_tool: bool = field(default=True)
+    main_agent: AgentModelSpec
+    sub_agent: AgentModelSpec
+    auto_update: bool
+    callbacks: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    subagents: list[dict[str, Any]]
+    use_persistence: bool
+    interrupt_before_tool: bool
 
-    def __post_init__(self) -> None:
-        """Validate provider values after initialisation."""
-        for attr in ("main_agent_provider", "sub_agent_provider"):
-            value = getattr(self, attr)
-            if value and value not in VALID_PROVIDERS:
-                raise ValueError(
-                    f"Invalid provider '{value}' for {attr}. "
-                    f"Valid providers: {sorted(VALID_PROVIDERS)}"
-                )
+    def __init__(
+        self,
+        *,
+        main_agent: AgentModelSpec | None = None,
+        sub_agent: AgentModelSpec | None = None,
+        # Legacy flat construction, still used across the code base
+        main_agent_provider: str | None = None,
+        sub_agent_provider: str | None = None,
+        main_agent_model: str | None = None,
+        sub_agent_model: str | None = None,
+        auto_update: bool = False,
+        callbacks: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        subagents: list[dict[str, Any]] | None = None,
+        use_persistence: bool = False,
+        interrupt_before_tool: bool = True,
+    ) -> None:
+        """Build settings from nested blocks and/or legacy flat values.
+
+        Args:
+            main_agent: Full planner block; flat values below overlay it.
+            sub_agent: Full executor block; flat values below overlay it.
+            main_agent_provider: Legacy planner provider.
+            sub_agent_provider: Legacy executor provider.
+            main_agent_model: Legacy planner model.
+            sub_agent_model: Legacy executor model.
+            auto_update: Whether to automatically update Kader on startup.
+            callbacks: User-level callbacks to enable.
+            tools: User-level custom tools to enable.
+            subagents: User-level subagents to enable.
+            use_persistence: Persist conversations to disk by default.
+            interrupt_before_tool: Pause for tool confirmation by default.
+
+        Raises:
+            ValueError: If a provider or thinking effort is not recognised.
+        """
+        default_main = AgentModelSpec(
+            provider=_DEFAULT_PROVIDER, model=_DEFAULT_MAIN_MODEL
+        )
+        default_sub = AgentModelSpec(
+            provider=_DEFAULT_PROVIDER, model=_DEFAULT_SUB_MODEL
+        )
+
+        self.main_agent = (main_agent or default_main).overlay(
+            AgentModelSpec(
+                provider=main_agent_provider,
+                model=main_agent_model,
+            )
+        )
+        self.sub_agent = (sub_agent or default_sub).overlay(
+            AgentModelSpec(
+                provider=sub_agent_provider,
+                model=sub_agent_model,
+            )
+        )
+
+        self.auto_update = auto_update
+        self.callbacks = list(callbacks) if callbacks is not None else []
+        self.tools = list(tools) if tools is not None else []
+        self.subagents = list(subagents) if subagents is not None else []
+        self.use_persistence = use_persistence
+        self.interrupt_before_tool = interrupt_before_tool
+
+    # ── Legacy flat accessors (view onto the nested blocks) ──────────
+
+    @property
+    def main_agent_provider(self) -> str | None:
+        """Planner provider (legacy flat view of ``main_agent``)."""
+        return self.main_agent.provider
+
+    @main_agent_provider.setter
+    def main_agent_provider(self, value: str | None) -> None:
+        self.main_agent = replace(self.main_agent, provider=value)
+
+    @property
+    def main_agent_model(self) -> str | None:
+        """Planner model (legacy flat view of ``main_agent``)."""
+        return self.main_agent.model
+
+    @main_agent_model.setter
+    def main_agent_model(self, value: str | None) -> None:
+        self.main_agent = replace(self.main_agent, model=value)
+
+    @property
+    def sub_agent_provider(self) -> str | None:
+        """Executor provider (legacy flat view of ``sub_agent``)."""
+        return self.sub_agent.provider
+
+    @sub_agent_provider.setter
+    def sub_agent_provider(self, value: str | None) -> None:
+        self.sub_agent = replace(self.sub_agent, provider=value)
+
+    @property
+    def sub_agent_model(self) -> str | None:
+        """Executor model (legacy flat view of ``sub_agent``)."""
+        return self.sub_agent.model
+
+    @sub_agent_model.setter
+    def sub_agent_model(self, value: str | None) -> None:
+        self.sub_agent = replace(self.sub_agent, model=value)
 
     # ── Serialisation helpers ─────────────────────────────────────────
 
     def to_dict(self) -> dict[str, Any]:
-        """Return settings as a dict with hyphenated JSON keys."""
-        return {_FIELD_KEY_MAP[f]: getattr(self, f) for f in _FIELD_KEY_MAP}
+        """Return settings as a dict with hyphenated JSON keys.
+
+        The agents are emitted as nested ``main-agent`` / ``sub-agent``
+        blocks; the legacy flat keys are never written.
+        """
+        data: dict[str, Any] = {
+            json_key: getattr(self, field_name)
+            for field_name, json_key in _FIELD_KEY_MAP.items()
+        }
+        for attr, json_key in _AGENT_BLOCK_JSON_KEY.items():
+            data[json_key] = getattr(self, attr).to_json_dict()
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> KaderSettings:
         """Create a ``KaderSettings`` from a dict with hyphenated JSON keys.
 
-        Unknown keys are silently ignored; missing keys use defaults.
+        Nested agent blocks are preferred; the legacy flat keys
+        (``main-agent-provider`` and friends) are still accepted as a
+        fallback, with a warning. Unknown keys are silently ignored;
+        missing keys use defaults.
+
+        Raises:
+            ValueError: If an agent block or its values are invalid.
         """
         bool_fields = {
             "auto_update",
@@ -104,35 +362,47 @@ class KaderSettings:
         }
         defaults = cls()
         kwargs: dict[str, Any] = {}
+
         for json_key, field_name in _JSON_KEY_MAP.items():
+            if json_key not in data:
+                continue
+            if field_name in bool_fields:
+                kwargs[field_name] = _coerce_bool(
+                    data[json_key], getattr(defaults, field_name)
+                )
+            elif field_name in ("callbacks", "tools", "subagents"):
+                value = data[json_key]
+                if isinstance(value, list):
+                    kwargs[field_name] = value
+            else:
+                kwargs[field_name] = data[json_key]
+
+        for attr, json_key in _AGENT_BLOCK_JSON_KEY.items():
             if json_key in data:
-                if field_name in bool_fields:
-                    kwargs[field_name] = _coerce_bool(
-                        data[json_key], getattr(defaults, field_name)
-                    )
-                elif field_name == "callbacks":
-                    value = data[json_key]
-                    if isinstance(value, list):
-                        kwargs[field_name] = value
-                elif field_name == "tools":
-                    value = data[json_key]
-                    if isinstance(value, list):
-                        kwargs[field_name] = value
-                elif field_name == "subagents":
-                    value = data[json_key]
-                    if isinstance(value, list):
-                        kwargs[field_name] = value
-                else:
-                    kwargs[field_name] = data[json_key]
+                kwargs[attr] = AgentModelSpec.from_json_dict(data[json_key])
+                continue
+            legacy = _legacy_agent_spec(data, attr)
+            if legacy is not None:
+                logger.warning(
+                    f"settings.json uses the legacy flat keys for {attr}; "
+                    f"'{json_key}' is written on the next save"
+                )
+                # Feed the legacy values in as flat constructor values so the
+                # block defaults (provider/model) still fill the gaps.
+                if legacy.provider is not None:
+                    kwargs[f"{attr}_provider"] = legacy.provider
+                if legacy.model is not None:
+                    kwargs[f"{attr}_model"] = legacy.model
+
         return cls(**kwargs)
 
     def get_main_model_string(self) -> str:
         """Return the full ``provider:model`` string for the main agent."""
-        return f"{self.main_agent_provider}:{self.main_agent_model}"
+        return self.main_agent.model_string or ""
 
     def get_sub_model_string(self) -> str:
         """Return the full ``provider:model`` string for the sub agent."""
-        return f"{self.sub_agent_provider}:{self.sub_agent_model}"
+        return self.sub_agent.model_string or ""
 
 
 # ── File I/O ──────────────────────────────────────────────────────────
@@ -154,6 +424,57 @@ def _coerce_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     return default
+
+
+def _legacy_agent_spec(data: dict[str, Any], attr: str) -> AgentModelSpec | None:
+    """Build a spec from the legacy flat keys of *attr*'s agent block.
+
+    Args:
+        data: Raw settings dict as read from settings.json.
+        attr: ``"main_agent"`` or ``"sub_agent"``.
+
+    Returns:
+        The spec built from the flat keys, or None when none are present.
+    """
+    keys = _FLAT_AGENT_JSON_KEY[attr]
+    provider = data.get(keys["provider"])
+    model = data.get(keys["model"])
+    if provider is None and model is None:
+        return None
+    return AgentModelSpec(provider=provider, model=model)
+
+
+def _migrate_agent_blocks(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Rewrite the legacy flat agent keys into nested blocks.
+
+    Runs *before* the "add missing keys" pass so a user's provider and model
+    are carried into the block instead of being replaced by defaults.
+
+    Args:
+        data: Raw settings dict as read from settings.json.
+
+    Returns:
+        Tuple of (updated data, whether anything changed).
+    """
+    migrated = False
+    for attr, json_key in _AGENT_BLOCK_JSON_KEY.items():
+        keys = _FLAT_AGENT_JSON_KEY[attr]
+        has_flat = any(key in data for key in keys.values())
+
+        if json_key not in data and has_flat:
+            data[json_key] = AgentModelSpec(
+                provider=data.get(keys["provider"]),
+                model=data.get(keys["model"]),
+            ).to_json_dict()
+            migrated = True
+            logger.info(f"Migrated flat agent keys into '{json_key}'")
+
+        for key in keys.values():
+            if key in data:
+                del data[key]
+                migrated = True
+
+    return data, migrated
 
 
 def get_settings_path() -> Path:
@@ -225,10 +546,17 @@ def migrate_settings(path: Path | None = None) -> KaderSettings:
         logger.warning(f"Failed to parse settings at {path}: {exc}")
         return KaderSettings()
 
+    if not isinstance(data, dict):
+        logger.warning(f"Settings at {path} are not a mapping; using defaults")
+        return KaderSettings()
+
+    # Carry the legacy flat agent keys into their blocks first, so the
+    # "add missing keys" pass below cannot overwrite them with defaults.
+    data, migrated = _migrate_agent_blocks(data)
+
     defaults = KaderSettings()
     default_dict = defaults.to_dict()
 
-    migrated = False
     for key, default_value in default_dict.items():
         if key not in data:
             data[key] = default_value

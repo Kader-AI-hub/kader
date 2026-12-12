@@ -41,7 +41,7 @@ from tenacity import (
 )
 
 from kader.memory import AsyncFileSessionManager, MemoryConfig
-from kader.providers import LLMProviderFactory
+from kader.providers import LLMProviderFactory, ModelConfig
 from kader.utils import agenerate_session_title
 from kader.utils.todo_metadata import TodoMetadataHandler
 from kader.workflows import PlannerExecutorWorkflow
@@ -49,15 +49,19 @@ from kader.workflows import PlannerExecutorWorkflow
 from .callbacks import SubagentTrackerCallback, load_callbacks_from_settings
 from .project import resolve_project_kader_dir
 from .sessions import SessionsMetadataManager, aupdate_sessions_metadata
-from .settings import load_settings, save_settings
+from .settings import AgentModelSpec, load_settings, save_settings
 from .tools import load_tools_from_settings
 from .ui import HarnessUI
 
 # Settings-backed attributes a harness may override in code. ``None`` on the
-# harness means "take the value from ~/.kader/settings.json".
+# harness means "take the value from ~/.kader/settings.json". The two agent
+# blocks (provider + model + thinking effort) live in one attribute each; the
+# flat ``*_provider`` / ``*_model`` attributes remain as legacy shorthands.
 _OVERRIDABLE_ATTRS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
+    "main_agent",
+    "sub_agent",
     "main_agent_provider",
     "main_agent_model",
     "sub_agent_provider",
@@ -83,6 +87,11 @@ class BaseHarness:
         main_agent_model: Planner model. ``None`` = from settings.json.
         sub_agent_provider: Executor provider. ``None`` = from settings.json.
         sub_agent_model: Executor model. ``None`` = from settings.json.
+        main_agent: Full planner block — provider, model and thinking effort
+            in one :class:`~kader.harness.settings.AgentModelSpec`. ``None``
+            = from settings.json. Declared flat values (``main_agent_*``)
+            win over the fields of this block.
+        sub_agent: Full executor block, same rules as ``main_agent``.
         memory_dir: Memory directory (defaults to ``~/.kader/memory``).
         valid_agent_ids: Agent ids considered valid when scanning sessions.
             Defaults to the Kader CLI harness ids.
@@ -99,12 +108,13 @@ class BaseHarness:
             none are available the built-in executor is created anyway (with
             a warning) so the planner always has a delegation target.
 
-    The six settings-backed attributes (``use_persistence``,
-    ``interrupt_before_tool`` and the four model ones) follow one rule: an
-    explicit value on the harness class or instance wins, ``None`` means
-    "take it from ``~/.kader/settings.json``". Values declared in code are
-    never written back to the settings file, so ``/models`` and
-    ``_refresh_settings()`` only ever affect settings-driven values.
+    The settings-backed attributes (``use_persistence``,
+    ``interrupt_before_tool``, the model blocks and their legacy flat
+    shorthands) follow one rule: an explicit value on the harness class or
+    instance wins, ``None`` means "take it from ``~/.kader/settings.json``".
+    Values declared in code are never written back to the settings file, so
+    ``/models`` and ``_refresh_settings()`` only ever affect
+    settings-driven values.
     """
 
     name: str = "kader_harness"
@@ -115,6 +125,8 @@ class BaseHarness:
     main_agent_model: str | None = None
     sub_agent_provider: str | None = None
     sub_agent_model: str | None = None
+    main_agent: AgentModelSpec | None = None
+    sub_agent: AgentModelSpec | None = None
     memory_dir: Path | None = None
     valid_agent_ids: Iterable[str] | None = None
     project_dir: Path | None = None
@@ -179,16 +191,58 @@ class BaseHarness:
 
         For each :data:`_OVERRIDABLE_ATTRS` attribute the value declared on the
         harness class or instance is kept; a ``None`` is filled from
-        ``~/.kader/settings.json``. The derived ``_current_model`` (planner) and
-        ``_current_sub_model`` (executor) strings are refreshed from the
-        resolved provider/model pair.
+        ``~/.kader/settings.json``.
+
+        The two agent blocks are then resolved field by field — declared flat
+        value first, then the declared block, then settings — and mirrored back
+        onto the legacy flat attributes. The derived ``_current_model``
+        (planner) / ``_current_sub_model`` (executor) strings and the
+        ``_current_effort`` / ``_current_sub_effort`` reasoning efforts are
+        refreshed from the resolved blocks.
         """
         for attr in _OVERRIDABLE_ATTRS:
             if getattr(self, f"_declared_{attr}") is None:
                 setattr(self, attr, getattr(self._settings, attr))
 
-        self._current_model = f"{self.main_agent_provider}:{self.main_agent_model}"
-        self._current_sub_model = f"{self.sub_agent_provider}:{self.sub_agent_model}"
+        self.main_agent = self._settings.main_agent.overlay(
+            self._declared_agent_spec("main")
+        )
+        self.sub_agent = self._settings.sub_agent.overlay(
+            self._declared_agent_spec("sub")
+        )
+
+        # Legacy flat attributes mirror the resolved block so existing
+        # callers (`/models`, subclasses) keep reading the effective values.
+        self.main_agent_provider = self.main_agent.provider
+        self.main_agent_model = self.main_agent.model
+        self.sub_agent_provider = self.sub_agent.provider
+        self.sub_agent_model = self.sub_agent.model
+
+        self._current_model = self.main_agent.model_string or ""
+        self._current_sub_model = self.sub_agent.model_string or ""
+        self._current_effort = self.main_agent.thinking_effort
+        self._current_sub_effort = self.sub_agent.thinking_effort
+
+    def _declared_agent_spec(self, agent: str) -> AgentModelSpec:
+        """Combine the declared flat and block values for *agent*.
+
+        Flat declarations keep their historical precedence over the block, and
+        the block's thinking effort survives either way.
+
+        Args:
+            agent: ``"main"`` for the planner, ``"sub"`` for the executor.
+
+        Returns:
+            The declared fields as a spec; unset fields stay unset so the
+            settings block can fill them.
+        """
+        prefix = "main_agent" if agent == "main" else "sub_agent"
+        block = getattr(self, f"_declared_{prefix}") or AgentModelSpec()
+        flat = AgentModelSpec(
+            provider=getattr(self, f"_declared_{prefix}_provider"),
+            model=getattr(self, f"_declared_{prefix}_model"),
+        )
+        return block.overlay(flat)
 
     def _is_model_pinned(self, agent: str) -> bool:
         """Whether *agent* has its model pinned in code.
@@ -197,14 +251,19 @@ class BaseHarness:
             agent: ``"main"`` for the planner, ``"sub"`` for the executor.
 
         Returns:
-            True when either of the agent's model attributes was declared on
-            the harness, in which case ``/models`` and settings must not touch
-            it.
+            True when the agent's provider or model was declared on the
+            harness — either as a flat attribute or inside its block — in
+            which case ``/models`` and settings must not touch it.
         """
         prefix = "main_agent" if agent == "main" else "sub_agent"
-        return any(
+        if any(
             getattr(self, f"_declared_{prefix}_{field}") is not None
             for field in ("provider", "model")
+        ):
+            return True
+        block = getattr(self, f"_declared_{prefix}")
+        return block is not None and (
+            block.provider is not None or block.model is not None
         )
 
     # ── Project directories ──────────────────────────────────────────
@@ -249,11 +308,20 @@ class BaseHarness:
         CommandExecutorTool.set_output_callback(self.ui.command_output)
         CommandExecutorTool.set_input_callback(self.ui.command_input)
 
-        provider = LLMProviderFactory.create_provider(model_name)
+        # Planner provider: the model string plus this agent's thinking effort
+        # (resolved from the main_agent block / settings.json). The effort is
+        # clamped per model at request time.
+        provider = LLMProviderFactory.create_provider(
+            model_name,
+            config=ModelConfig(reasoning_effort=self._current_effort),
+        )
 
         # Executor model string: resolved override, else settings
         executor_model = self._current_sub_model
-        executor_provider = LLMProviderFactory.create_provider(executor_model)
+        executor_provider = LLMProviderFactory.create_provider(
+            executor_model,
+            config=ModelConfig(reasoning_effort=self._current_sub_effort),
+        )
 
         # Load callbacks from settings (project-level dir comes from the
         # harness' project, not the process CWD)
@@ -614,13 +682,18 @@ class BaseHarness:
         current_main = self._current_model
         current_sub = self._current_sub_model
 
+        def _effort_suffix(effort: str | None) -> str:
+            return f"  [dim]· thinking: {effort}[/dim]" if effort else ""
+
         ui.print_raw()
         ui.print_raw(
             f"  [dim]Current main agent model:[/dim] [bold]{current_main}[/bold]"
+            + _effort_suffix(self._current_effort)
             + ("  [dim](pinned in code)[/dim]" if main_pinned else "")
         )
         ui.print_raw(
             f"  [dim]Current sub agent model:[/dim]  [bold]{current_sub}[/bold]"
+            + _effort_suffix(self._current_sub_effort)
             + ("  [dim](pinned in code)[/dim]" if sub_pinned else "")
         )
 
@@ -633,7 +706,7 @@ class BaseHarness:
         if not options:
             ui.print_system_message(
                 "Both agent models are pinned in code — change them on the "
-                "harness attributes (`main_agent_*` / `sub_agent_*`) instead."
+                "harness attributes (`main_agent` / `sub_agent` blocks) instead."
             )
             return
 
@@ -705,6 +778,8 @@ class BaseHarness:
 
                     if is_main:
                         old_model = current_main
+                        # Only provider/model are written here: the agent's
+                        # configured thinking effort is preserved on switch.
                         self._settings.main_agent_provider = provider_name
                         self._settings.main_agent_model = model_name
                     else:

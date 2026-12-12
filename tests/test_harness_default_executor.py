@@ -233,7 +233,7 @@ def test_harness_attribute_reaches_workflow(monkeypatch) -> None:
     monkeypatch.setattr(
         base_mod.LLMProviderFactory,
         "create_provider",
-        lambda model: object(),
+        lambda model, **kwargs: object(),
         raising=False,
     )
 

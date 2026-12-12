@@ -5,7 +5,12 @@ from __future__ import annotations
 import pytest
 
 from kader.harness import BaseHarness
-from kader.harness.settings import KaderSettings, load_settings, save_settings
+from kader.harness.settings import (
+    AgentModelSpec,
+    KaderSettings,
+    load_settings,
+    save_settings,
+)
 
 # ── Test doubles ──────────────────────────────────────────────────────
 
@@ -348,3 +353,190 @@ async def test_models_command_leaves_pinned_agent_untouched(monkeypatch) -> None
     assert harness.main_agent_model == "custom-model"
     assert harness._current_model == "ollama:custom-model"
     assert saved.main_agent_model == "glm-5:cloud"
+
+
+# ── Per-agent blocks: provider + model + thinking effort ─────────────
+
+
+class BlockPinnedHarness(BaseHarness):
+    """Declares the planner block (with effort) in code."""
+
+    name = "block_pinned"
+    valid_agent_ids: set[str] = set()
+    main_agent = AgentModelSpec(
+        provider="google", model="gemini-4-neon", thinking_effort="medium"
+    )
+
+    def __init__(self, ui: RecordingUI | None = None) -> None:
+        self.ui = ui or RecordingUI()
+        super().__init__()
+
+    def _create_workflow(self, model_name, session_id=None):
+        return _StubWorkflow(session_id=session_id or "stub-session")
+
+
+class EffortOnlyHarness(BaseHarness):
+    """Declares only the thinking effort; the model still comes from settings."""
+
+    name = "effort_only"
+    valid_agent_ids: set[str] = set()
+    main_agent = AgentModelSpec(thinking_effort="low")
+
+    def __init__(self, ui: RecordingUI | None = None) -> None:
+        self.ui = ui or RecordingUI()
+        super().__init__()
+
+    def _create_workflow(self, model_name, session_id=None):
+        return _StubWorkflow(session_id=session_id or "stub-session")
+
+
+class RealWorkflowHarness(BaseHarness):
+    """Uses the real _create_workflow so provider wiring can be observed."""
+
+    name = "real_workflow"
+    valid_agent_ids: set[str] = set()
+    main_agent = AgentModelSpec(
+        provider="google", model="gemini-4-neon", thinking_effort="medium"
+    )
+    sub_agent = AgentModelSpec(
+        provider="ollama", model="glm-5:cloud", thinking_effort="low"
+    )
+
+    def __init__(self, ui: RecordingUI | None = None) -> None:
+        self.ui = ui or RecordingUI()
+        super().__init__()
+
+
+def test_effort_comes_from_settings_block(monkeypatch) -> None:
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="google", model="gemini-4-neon", thinking_effort="high"
+        ),
+        sub_agent=AgentModelSpec(
+            provider="ollama", model="glm-5:cloud", thinking_effort="low"
+        ),
+    )
+
+    harness = PlainHarness()
+
+    assert harness._current_model == "google:gemini-4-neon"
+    assert harness._current_effort == "high"
+    assert harness._current_sub_effort == "low"
+    # The resolved block carries the effort too
+    assert harness.main_agent.thinking_effort == "high"
+
+
+def test_declared_block_overrides_settings_field_by_field(monkeypatch) -> None:
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="ollama", model="glm-5:cloud", thinking_effort="high"
+        )
+    )
+
+    harness = EffortOnlyHarness()
+
+    # Code only pins the effort: provider/model still come from settings
+    assert harness._current_model == "ollama:glm-5:cloud"
+    assert harness._current_effort == "low"
+
+
+def test_declared_block_replaces_the_settings_block(monkeypatch) -> None:
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="ollama", model="glm-5:cloud", thinking_effort="high"
+        )
+    )
+
+    harness = BlockPinnedHarness()
+
+    assert harness._current_model == "google:gemini-4-neon"
+    assert harness._current_effort == "medium"
+
+
+def test_flat_declaration_wins_over_block(monkeypatch) -> None:
+    _write_settings(main_agent=AgentModelSpec(provider="ollama", model="glm-5:cloud"))
+
+    class FlatWins(BaseHarness):
+        name = "flat_wins"
+        valid_agent_ids: set[str] = set()
+        main_agent_provider = "openai"
+        main_agent = AgentModelSpec(
+            provider="google", model="gemini-4-neon", thinking_effort="xhigh"
+        )
+
+        def __init__(self) -> None:
+            self.ui = RecordingUI()
+            super().__init__()
+
+        def _create_workflow(self, model_name, session_id=None):
+            return _StubWorkflow()
+
+    harness = FlatWins()
+
+    # Flat provider wins (historical precedence), block effort survives
+    assert harness.main_agent_provider == "openai"
+    assert harness.main_agent_model == "gemini-4-neon"
+    assert harness._current_effort == "xhigh"
+
+
+def test_effort_reaches_the_provider_factory(monkeypatch) -> None:
+    """End to end: block -> resolved effort -> ModelConfig on create_provider."""
+    import kader.harness.base as base_mod
+
+    created: list[tuple[str, object]] = []
+
+    def recording_create_provider(model, config=None, **kwargs):
+        created.append((model, config))
+        return object()
+
+    class _Recorder:
+        def __init__(self, **kwargs) -> None:
+            self.session_id = kwargs.get("session_id") or "rec"
+
+    monkeypatch.setattr(
+        base_mod.LLMProviderFactory,
+        "create_provider",
+        recording_create_provider,
+        raising=False,
+    )
+    monkeypatch.setattr(base_mod, "PlannerExecutorWorkflow", _Recorder)
+
+    harness = RealWorkflowHarness()
+    harness._create_workflow(harness._current_model)
+
+    assert created[0][0] == "google:gemini-4-neon"
+    assert created[0][1].reasoning_effort == "medium"
+    assert created[1][0] == "ollama:glm-5:cloud"
+    assert created[1][1].reasoning_effort == "low"
+
+
+def test_block_declaration_pins_the_model(monkeypatch) -> None:
+    _write_settings()
+
+    assert BlockPinnedHarness()._is_model_pinned("main") is True
+    # An effort-only declaration does not pin the model: /models may switch it
+    assert EffortOnlyHarness()._is_model_pinned("main") is False
+    assert PlainHarness()._is_model_pinned("main") is False
+
+
+async def test_models_switch_preserves_thinking_effort(monkeypatch) -> None:
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="google", model="gemini-4-neon", thinking_effort="medium"
+        )
+    )
+    _stub_provider_factory(monkeypatch)
+
+    ui = RecordingUI(choice_key="main", prompt_text="1")
+    harness = PlainHarness(ui)
+
+    await harness._handle_models()
+
+    settings = load_settings()
+    # Provider/model switched to the first listed model...
+    assert settings.main_agent.provider == "ollama"
+    assert settings.main_agent.model == "glm-5:cloud"
+    # ...while the configured thinking effort survived the switch
+    assert settings.main_agent.thinking_effort == "medium"
+    assert harness._current_effort == "medium"
+    assert harness._current_model == "ollama:glm-5:cloud"

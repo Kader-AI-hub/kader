@@ -11,6 +11,8 @@ from kader.harness.settings.settings import (
     _FIELD_KEY_MAP,
     _JSON_KEY_MAP,
     VALID_PROVIDERS,
+    VALID_REASONING_EFFORTS,
+    AgentModelSpec,
     KaderSettings,
     _migrate_user_callbacks,
     _migrate_user_subagents,
@@ -23,8 +25,10 @@ from kader.harness.settings.settings import (
 )
 
 __all__ = [
+    "AgentModelSpec",
     "KaderSettings",
     "VALID_PROVIDERS",
+    "VALID_REASONING_EFFORTS",
     "get_settings_path",
     "load_settings",
     "save_settings",
