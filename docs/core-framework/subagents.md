@@ -74,10 +74,14 @@ system_prompt: |
   4. Assess error handling and defensive programming
   5. Look for potential performance bottlenecks
 tools:
+  # A non-empty list is a strict allowlist: the sub-agent gets exactly these
+  # tools (no write/shell/web unless they are listed).
   - read_file
   - read_directory
   - grep
   - glob
+# skills:          # optional: skills this sub-agent may load (absent = none)
+#   - my-skill
 ```
 
 ### Field Reference
@@ -87,9 +91,24 @@ tools:
 | `name`          | Unique subagent identifier (kebab-case preferred). Used as the tool name the planner invokes.              |
 | `objective`     | Description to help the planner decide when to use this subagent. Included in the planner's system prompt. |
 | `system_prompt` | The system prompt defining the subagent's behavior, instructions, and constraints.                         |
-| `tools`         | List of tool name strings to make available to the subagent. Empty list = all standard tools.              |
+| `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. An empty/omitted list grants every standard tool. |
+| `skills`        | Skill names the sub-agent may load. Skills are configured **separately from tools**: absent or empty means no skills tool at all, a list restricts the skills tool to those names. |
 
 ## How Subagents Work
+
+### Tool & Skills Isolation
+
+Each sub-agent builds its **own** tool registry; the shared default registry is
+only ever read from, so tools attached to one agent never leak into others.
+
+- `tools: [a, b]` → the sub-agent gets exactly `a` and `b`. Listing `skills_tool`
+  here grants nothing: skills are controlled by `skills`.
+- `tools: []` / omitted → every standard tool (filesystem, shell, web) plus the
+  custom tools named by the allowlist rule above.
+- `skills:` absent → no skills tool; `skills: [name, …]` → a skills tool that
+  can only load those skills (unknown names are ignored).
+- The built-in general-purpose `executor` and `/command` agents have no
+  allowlist: they keep the full standard tool set and every skill.
 
 ### Discovery & Registration
 
@@ -125,6 +144,26 @@ User-level subagents in `~/.kader/subagents/` are controlled via `~/.kader/setti
 - `enabled`: `"true"` to enable, `"false"` to disable
 - Subagents not listed in settings are **skipped** (not available to the planner)
 - **Project-level** subagents in `./.kader/subagents/` are always enabled regardless of settings
+
+### Disabling the Built-in Executor
+
+The planner normally also gets a general-purpose `executor` sub-agent for
+tasks that no specialized sub-agent fits. To make the planner delegate only to
+your own workers, set `use_default_executor: false` in a harness YAML or
+`use_default_executor = False` on a harness class:
+
+- With at least one **enabled** sub-agent, the built-in `executor` is not
+  registered at all.
+- With none, a warning is logged and the built-in `executor` is created
+  anyway, so the planner is never left without a delegation target.
+- With the default (`true`), a sub-agent named `executor` is skipped in favour
+  of the built-in one; with `false`, that name is free for your own sub-agent.
+- The planner's system prompt follows the registry: it no longer tells the
+  planner to fall back to the general `executor` when that tool is absent, and
+  instead asks it to delegate only to the listed sub-agents.
+
+It is a harness setting only — it is never read from or written to
+`~/.kader/settings.json`.
 
 ## Example Subagents
 
@@ -207,6 +246,9 @@ config = SubagentConfig(
     name="test-agent",
     objective="Use for running tests and analyzing test results",
     system_prompt="You are a testing specialist...",
+    tools=["execute_command", "read_file"],  # strict allowlist (empty = all standard)
+    skills=["my-skill"],  # skills it may load; None/[] = none
+)
     tools=["read_file", "execute_command", "grep"],
 )
 ```

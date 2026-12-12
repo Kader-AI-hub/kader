@@ -152,6 +152,8 @@ response = parent_agent.invoke(
 | `memory_manager_type` | str | `"hierarchical"` | `"hierarchical"` or `"sliding_window"` |
 | `custom_system_prompt` | str | `None` | Custom system prompt instead of default |
 | `custom_tools` | list[BaseTool] | `[]` | Custom tools to add to the subagent |
+| `restrict_tools` | bool | `False` | When `True` the agent gets **only** `custom_tools` — the standard tool set (filesystem, shell, web) is withheld |
+| `skill_names` | list[str] \| None | `None` | Skills the agent may load: `None` = every skill (executor / `/command`), `[]` = none, a list = only those |
 
 ### Creating Subagents from YAML
 
@@ -175,6 +177,37 @@ agent_tool = AgentTool.from_subagent_config(
 )
 ```
 
+Tool names are resolved from the default registry first (filesystem, shell,
+web, skills). Custom tools — project-level ones in `.kader/custom/tools/` or
+user-level ones in `~/.kader/custom/tools/` — are **not** in that registry, so
+pass them via `available_tools`:
+
+```python
+agent_tool = AgentTool.from_subagent_config(
+    name="datetime",
+    objective="Answer date/time questions",
+    system_prompt="...",
+    tool_names=["datetime_tool"],        # custom tool, referenced by name
+    available_tools=[datetime_tool],     # ...and where to find it
+    skill_names=["my-skill"],            # skills it may load (default: none)
+)
+```
+
+A non-empty `tool_names` list turns into a **strict allowlist**: the sub-agent
+gets exactly those tools and nothing else (no `read_file`, no
+`execute_command`, no web unless listed) — `AgentTool(..., restrict_tools=True)`
+does the same for direct construction. An empty list keeps the full standard
+set. Skills are configured only through `skill_names` (`None` exposes every
+skill, which is what the general-purpose `executor` and `/command` agents get).
+
+`PlannerExecutorWorkflow` does this for you: it hands its own custom tools
+(`custom_tools` = planner + executor tools **plus** tools targeted at
+`"subagent"`, deduped) to every sub-agent it creates, so a sub-agent YAML can
+simply list a custom tool under `tools:`. A tool with `{"agent": "subagent"}`
+in its `agent.json` is loaded for the workflow but never registered with the
+planner or the executors — that is how you give a tool to one sub-agent only.
+Names found in neither source are skipped with a warning.
+
 ## Skills Tool
 
 Load specialized instructions:
@@ -193,6 +226,18 @@ skills_tool = SkillsTool(
 
 result = skills_tool.execute(name="python-expert")
 ```
+
+Restrict the tool to specific skills (used for sub-agents with a `skills:`
+list — see [Subagents](subagents.md)):
+
+```python
+skills_tool = SkillsTool(allowed_skills=["python-expert"])
+skills_tool.available_skill_names   # ['python-expert']
+skills_tool.execute(name="other")   # → "Skill 'other' not found"
+```
+
+`allowed_skills=None` (the default) exposes every discovered skill; `[]`
+exposes none.
 
 ### Skill Directories
 

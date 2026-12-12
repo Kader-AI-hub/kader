@@ -12,6 +12,7 @@ nav:
     - Configuration: configuration.md
   - Core Framework:
     - Overview: core-framework/index.md
+    - Harness: core-framework/harness.md
     - Agents: core-framework/agents.md
     - Providers: core-framework/providers.md
     - Tools: core-framework/tools.md

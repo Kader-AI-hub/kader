@@ -32,6 +32,7 @@ When the kader module is imported for the first time, it automatically creates a
 │   └── sessions/         # Saved conversation sessions
 ├── skills/               # User-level skills
 ├── commands/             # User-level special commands
+├── subagents/            # User-level sub-agents
 ├── custom/
 │   ├── callbacks/        # User-level callbacks
 │   └── tools/            # User-level custom tools
@@ -136,7 +137,9 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
   "auto-update": false,
   "callbacks": [],
   "tools": [],
-  "subagents": []
+  "subagents": [],
+  "use_persistence": false,
+  "interrupt_before_tool": true
 }
 ```
 
@@ -150,8 +153,18 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 | `callbacks` | List of user-level callbacks to enable | `[]` |
 | `tools` | List of user-level custom tools to enable | `[]` |
 | `subagents` | List of user-level subagents to enable | `[]` |
+| `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
+| `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
 
 Settings are updated automatically when switching models via the `/models` CLI command. You can also edit the file directly.
+
+!!! note "Harness overrides"
+    A harness may pin these values in code or in a harness YAML file —
+    `use_persistence`, `interrupt_before_tool`, `main_agent_provider`,
+    `main_agent_model`, `sub_agent_provider`, `sub_agent_model`. An explicit
+    programmatic value always wins over `settings.json` and is **never**
+    written back, so `/models` and `/refresh` only change the settings-driven
+    values. See [Harness](core-framework/harness.md#precedence-rule).
 
 ### Callbacks Configuration
 
@@ -180,7 +193,7 @@ Settings are updated automatically when switching models via the `/models` CLI c
 
 - `name`: The filename (without `.py` extension) in `~/.kader/custom/tools/`, or `module.ClassName`
 - `enabled`: `"true"` to enable, `"false"` to disable
-- `agent`: `"planner"`, `"executor"`, or `"both"` (which agents can use the tool)
+- `agent`: `"planner"`, `"executor"`, `"both"`, or `"subagent"` (which agents can use the tool — `"subagent"` means only sub-agents that list it in their `tools`)
 
 ### Subagents Configuration
 

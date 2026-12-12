@@ -8,6 +8,7 @@ Usage:
   kader model              Show and switch LLM models
   kader sessions           List saved sessions and resume one
   kader sessions --resume  Resume a session by ID
+  kader run --yaml FILE [QUERY]  Run a harness described by a YAML file
   kader update             Check for and install updates
   kader --version          Show the installed version
   kader --help             Show this help message
@@ -18,46 +19,33 @@ import subprocess
 import sys
 from importlib.metadata import version as get_version
 from pathlib import Path
+from typing import Any, Optional, Sequence
 
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
-from rich.theme import Theme
 from tenacity import RetryError
 
-from cli.callbacks import load_callbacks_from_settings
-from cli.commands.update import check_outdated
-from cli.sessions_metadata import SessionsMetadataManager
-from cli.settings import load_settings, save_settings
-from cli.tools import load_tools_from_settings
 from kader.config import ENV_FILE_PATH, initialize_kader_config, save_env_var
+from kader.harness import (
+    KADER_THEME,
+    WELCOME_BANNER,
+    BaseHarness,
+    HarnessConfigError,
+    SessionsMetadataManager,
+    check_outdated,
+    load_settings,
+    migrate_settings,
+    run_yaml_harness,
+    save_settings,
+)
 from kader.prompts.cli_prompts import InitCommandPrompt
 from kader.providers import LLMProviderFactory
 from kader.tools.agent import AgentTool
-from kader.workflows import PlannerExecutorWorkflow
 
-KADER_THEME = Theme(
-    {
-        "kader.primary": "bold magenta",
-        "kader.cyan": "bold cyan",
-        "kader.yellow": "bold yellow",
-        "kader.green": "bold green",
-        "kader.red": "bold red",
-        "kader.orange": "bold dark_orange",
-        "kader.muted": "dim",
-    }
-)
-
-WELCOME_BANNER = """\
-[bold magenta]
-  _  __    _    ____  _____ ____
- | |/ /   / \\  |  _ \\| ____|  _ \\
- | ' /   / _ \\ | | | |  _| | |_) |
- | . \\  / ___ \\| |_| | |___|  _ <
- |_|\\_\\/_/   \\_\\____/|_____|_| \\_\\
-[/bold magenta]"""
+__all__ = ["app", "main", "ChatHarness", "ChatUI"]
 
 
 class BannerTyper(typer.Typer):
@@ -106,7 +94,7 @@ def app_callback(
         raise typer.Exit()
 
     if ctx.invoked_subcommand is None:
-        from cli.app import KaderApp
+        from kader.harness.terminal import KaderApp
 
         interactive_app = KaderApp()
         interactive_app.run()
@@ -343,51 +331,97 @@ def update_cmd() -> None:
         )
 
 
-@app.command(name="chat")
-def chat_cmd(
-    query: str = typer.Option(
-        ...,
-        "--query",
-        "-q",
-        help="The query to send to the AI agent.",
-    ),
-) -> None:
-    """Send a one-shot query to the Kader AI agent (no session persistence)."""
-    initialize_kader_config()
-    settings = load_settings()
-    model_string = settings.get_main_model_string()
-    executor_model = settings.get_sub_model_string()
+class ChatUI:
+    """Minimal console UI for one-shot ``kader chat`` runs.
 
-    provider = LLMProviderFactory.create_provider(model_string)
-    executor_provider = LLMProviderFactory.create_provider(executor_model)
+    Implements :class:`kader.harness.ui.HarnessUI` without a spinner or
+    interactive menus: confirmation happens on stdin and everything else is
+    printed to the console.
+    """
 
-    callbacks = load_callbacks_from_settings(settings)
-    planner_tools, executor_tools = load_tools_from_settings(settings)
-    enabled_subagents = settings.subagents
+    def __init__(self, console: Console) -> None:
+        self.console = console
 
-    def _direct_execution_callback(
-        message: str, tool_name: str, tool_args: dict | None = None
+    # ── Output ───────────────────────────────────────────────────────
+
+    def print_raw(self, *args: Any, **kwargs: Any) -> None:
+        """Print a raw value through the Rich console."""
+        self.console.print(*args, **kwargs)
+
+    def print_user_message(self, message: str) -> None:
+        """Echo the query being processed."""
+        self.console.print(
+            f"  [kader.cyan]\u25b6[/kader.cyan] Processing: {message[:100]}..."
+        )
+
+    def print_assistant_message(
+        self,
+        message: str,
+        model_name: str | None = None,
+        usage_cost: float | None = None,
+        session_title: str | None = None,
     ) -> None:
-        console.print(f"  [kader.cyan]\u26a1 {tool_name}:[/kader.cyan] {message}")
-
-    def _tool_result_callback(
-        tool_name: str,
-        success: bool,
-        result: str,
-        tool_args: dict | None = None,
-    ) -> None:
-        if success:
-            console.print(f"  [kader.green]\u2713[/kader.green] {tool_name} completed")
-        else:
-            preview = result[:200] + "..." if len(result) > 200 else result
-            console.print(
-                f"  [kader.red]\u2717[/kader.red] {tool_name} failed: {preview}"
+        """Display the final assistant response."""
+        self.console.print()
+        self.console.print(
+            Panel(
+                Markdown(message),
+                title="[kader.assistant]Kader[/kader.assistant]",
+                border_style="cyan",
+                padding=(0, 1),
             )
+        )
 
-    def _tool_confirmation_callback(message: str) -> tuple[bool, str | None]:
+    def print_system_message(self, message: str, style: str = "kader.info") -> None:
+        """Display a system/info message."""
+        self.console.print(rf"  [{style}]\[>][/{style}] {message}")
+
+    def print_panel(self, title: str, body: str, border_style: str = "cyan") -> None:
+        """Display a titled block of text."""
+        self.console.print(
+            Panel(body, title=title, border_style=border_style, padding=(0, 1))
+        )
+
+    def print_table(
+        self,
+        title: str,
+        columns: Sequence[tuple[str, dict[str, Any]]],
+        rows: Sequence[Sequence[str]],
+    ) -> None:
+        """Display a Rich table."""
+        table = Table(
+            title=f"[kader.cyan]{title}[/kader.cyan]",
+            border_style="cyan",
+            show_header=True,
+            header_style="bold cyan",
+            padding=(0, 1),
+        )
+        for header, style in columns:
+            table.add_column(header, **style)
+        for row in rows:
+            table.add_row(*row)
+
+        self.console.print()
+        self.console.print(table)
+
+    def clear(self) -> None:
+        """Clear the console."""
+        self.console.clear()
+
+    # ── Progress (no spinner in one-shot mode) ───────────────────────
+
+    def start_spinner(self) -> None:
+        """No-op: one-shot runs do not show a spinner."""
+
+    def stop_spinner(self) -> None:
+        """No-op: one-shot runs do not show a spinner."""
+
+    # ── Agent-thread callbacks ───────────────────────────────────────
+
+    def confirm_tool(self, message: str) -> tuple[bool, Optional[str]]:
         """Prompt user for tool approval via stdin."""
-        console.print()
-        console.print(
+        self.console.print()
+        self.console.print(
             Panel(
                 message,
                 title="[kader.yellow]Tool Confirmation[/kader.yellow]",
@@ -400,7 +434,7 @@ def chat_cmd(
         except (EOFError, KeyboardInterrupt):
             return (False, None)
         if answer in ("y", "yes"):
-            console.print("  [kader.green]\u2713[/kader.green] Approved")
+            self.console.print("  [kader.green]\u2713[/kader.green] Approved")
             return (True, None)
         else:
             try:
@@ -409,37 +443,96 @@ def chat_cmd(
                 reason = ""
             return (False, reason or None)
 
-    workflow = PlannerExecutorWorkflow(
-        name="kader_chat",
-        provider=provider,
-        model_name=model_string,
-        interrupt_before_tool=True,
-        tool_confirmation_callback=_tool_confirmation_callback,
-        direct_execution_callback=_direct_execution_callback,
-        tool_execution_result_callback=_tool_result_callback,
-        use_persistence=False,
-        executor_model_name=executor_model,
-        executor_provider=executor_provider,
-        callbacks=callbacks,
-        planner_tools=planner_tools,
-        executor_tools=executor_tools,
-        enabled_subagents=enabled_subagents,
-    )
+    def direct_execution(
+        self, message: str, tool_name: str, tool_args: dict | None = None
+    ) -> None:
+        """Announce a direct tool execution."""
+        self.console.print(f"  [kader.cyan]\u26a1 {tool_name}:[/kader.cyan] {message}")
 
-    console.print(f"  [kader.cyan]\u25b6[/kader.cyan] Processing: {query[:100]}...")
+    def tool_execution_result(
+        self, tool_name: str, success: bool, result: str, tool_args: dict | None = None
+    ) -> None:
+        """Report the outcome of a tool execution."""
+        if success:
+            self.console.print(
+                f"  [kader.green]\u2713[/kader.green] {tool_name} completed"
+            )
+        else:
+            preview = result[:200] + "..." if len(result) > 200 else result
+            self.console.print(
+                f"  [kader.red]\u2717[/kader.red] {tool_name} failed: {preview}"
+            )
+
+    def display_tool_content(self, tool_name: str, tool_args: dict) -> None:
+        """No-op: one-shot runs do not preview file payloads."""
+
+    def command_output(self, output: str) -> None:
+        """Stream output produced by a running shell command."""
+        self.console.print(output, end="")
+
+    def command_input(self) -> str | None:
+        """Collect input requested by a running shell command."""
+        try:
+            return input().strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+
+    def subagent_start(self, agent_name: str) -> None:
+        """Notify that a subagent/executor started."""
+        self.console.print(f"  [kader.cyan]\u25b8 {agent_name}[/kader.cyan] started")
+
+    def subagent_end(self, agent_name: str) -> None:
+        """Notify that a subagent/executor finished."""
+        self.console.print(f"  [kader.green]\u2713[/kader.green] {agent_name} finished")
+
+    # ── Harness-loop input ───────────────────────────────────────────
+
+    async def choice(
+        self, message: str, options: Sequence[tuple[str, str]]
+    ) -> str | None:
+        """Not used in one-shot mode."""
+        return None
+
+    async def prompt(self, text: str) -> str:
+        """Read a line from stdin."""
+        try:
+            return input(text)
+        except (EOFError, KeyboardInterrupt):
+            return ""
+
+
+class ChatHarness(BaseHarness):
+    """One-shot harness used by ``kader chat`` (no session persistence)."""
+
+    name = "kader_chat"
+    use_persistence = False
+    interrupt_before_tool = True
+    valid_agent_ids: set[str] = set()
+
+    def __init__(self, ui: ChatUI) -> None:
+        self.ui = ui
+        super().__init__()
+
+
+@app.command(name="chat")
+def chat_cmd(
+    query: str = typer.Option(
+        ...,
+        "--query",
+        "-q",
+        help="The query to send to the AI agent.",
+    ),
+) -> None:
+    """Send a one-shot query to the Kader AI agent (no session persistence)."""
+    initialize_kader_config()
+
+    harness = ChatHarness(ChatUI(console))
+    harness.ui.print_user_message(query)
 
     try:
-        response = asyncio.run(workflow.arun(query))
+        response = asyncio.run(harness.arun(query))
 
-        console.print()
-        console.print(
-            Panel(
-                Markdown(response),
-                title="[kader.assistant]Kader[/kader.assistant]",
-                border_style="cyan",
-                padding=(0, 1),
-            )
-        )
+        harness.ui.print_assistant_message(response)
     except ConnectionError as e:
         console.print(f"  [kader.red]\u2717[/kader.red] Connection Error: {e}")
         raise typer.Exit(code=1)
@@ -449,6 +542,40 @@ def chat_cmd(
     except Exception as e:
         console.print(f"  [kader.red]\u2717[/kader.red] Error: {e}")
         raise typer.Exit(code=1)
+
+
+@app.command(name="run")
+def run_cmd(
+    yaml_path: Path = typer.Option(
+        ...,
+        "--yaml",
+        "-y",
+        help="Path to a harness YAML file.",
+    ),
+    query: str | None = typer.Argument(
+        None,
+        help="Optional one-shot query; without it a plain stdin loop is used.",
+    ),
+) -> None:
+    """Run a harness described by a YAML file (plain output, no fancy UI)."""
+    initialize_kader_config()
+
+    try:
+        code = asyncio.run(run_yaml_harness(str(yaml_path), query))
+    except HarnessConfigError as e:
+        console.print(f"  [kader.red]\u2717[/kader.red] {e}")
+        raise typer.Exit(code=1)
+    except KeyboardInterrupt:
+        console.print()
+        raise typer.Exit(code=130)
+    except Exception as e:
+        console.print(
+            f"  [kader.red]\u2717[/kader.red] Failed to run `{yaml_path}`: {e}"
+        )
+        raise typer.Exit(code=1)
+
+    if code:
+        raise typer.Exit(code=code)
 
 
 @app.command(name="connect")
@@ -539,7 +666,7 @@ def sessions_cmd(
     """List saved sessions and resume a session."""
     import json
 
-    from cli.app import KaderApp
+    from kader.harness.terminal import KaderApp
 
     manager = SessionsMetadataManager()
     memory_dir = Path.home() / ".kader" / "memory"
@@ -656,7 +783,13 @@ def sessions_cmd(
 
 
 def main() -> None:
-    """Entry point for the kader command."""
+    """Entry point for the kader command.
+
+    Migrates ``~/.kader/settings.json`` first so settings added in newer
+    versions (e.g. ``use_persistence`` / ``interrupt_before_tool``) are
+    written into an existing file.
+    """
+    migrate_settings()
     app()
 
 

@@ -15,6 +15,7 @@ Kader is a flexible framework that enables developers to create AI agents capabl
 - **Callback System**: Hook into agent execution for logging, monitoring, and argument/result transformation
 - **Workflows**: Planner-Executor pattern for complex multi-step tasks
 - **Session Persistence**: Save and resume agent conversations
+- **Harness Architecture**: UI-agnostic agent runtime (`kader.harness`) — reuse the full agent runtime with the interactive terminal UI or your own custom/headless UI via the `HarnessUI` protocol
 - **Core CLI**: Built-in command-line interface (`kader` command) for one-shot operations like `chat`, `init`, `model`, `sessions`, `update`, and `connect`
 
 ## Installation
@@ -790,7 +791,7 @@ When using Kader via the CLI, custom tools can be loaded from:
 }
 ```
 
-Agent options: `planner` | `executor` | `both` (default)
+Agent options: `planner` | `executor` | `both` (default) | `subagent` (never handed to the planner or executors — only referenced by sub-agents that list it in their `tools`)
 
 **Project-level configuration** (create `agent.json` in tool directory):
 ```json
@@ -1131,7 +1132,8 @@ config = SubagentConfig(
     name="research-agent",
     objective="Use for web research and information gathering",
     system_prompt="You are a research agent...",
-    tools=["web_search", "web_fetch"],
+    tools=["web_search", "web_fetch"],  # strict allowlist (empty = all standard)
+    skills=["research-skill"],  # skills it may load; None/[] = none
 )
 
 # Or load from YAML
@@ -1176,6 +1178,119 @@ class MyWorkflow(BaseWorkflow):
         return await self._execute_steps_async(task)
 ```
 
+## Harness
+
+A **harness** is the runtime shell around a Kader agent — the layer that makes an agent usable by a human or a program. It owns everything the agent needs:
+
+- persistent settings (`~/.kader/settings.json`)
+- session persistence and the sessions metadata lock file
+- the `PlannerExecutorWorkflow` (planner + executors, callbacks, custom tools, subagents)
+- command handling (`/models`, `/sessions`, `/cost`, special commands, `!shell`, ...)
+- the conversation loop, including todo-based continuation
+
+All user interaction goes through the `HarnessUI` protocol, so the same harness logic backs the interactive terminal CLI and can back a TUI, a web/API server, an IDE integration or a headless runner.
+
+### Package Layout
+
+| Module | Purpose |
+|--------|---------|
+| `kader/harness/base.py` | `BaseHarness` — UI-agnostic harness logic (settings, sessions, workflow, commands, conversation loop) |
+| `kader/harness/ui.py` | `HarnessUI` protocol (output, progress, callbacks, input) |
+| `kader/harness/context.py` | `HarnessContext` — what built-in commands may depend on |
+| `kader/harness/settings/` | `KaderSettings` + load/save/ensure/migrate |
+| `kader/harness/commands/` | `BaseCommand` + connect / initialize / refresh / update |
+| `kader/harness/callbacks/` | `SubagentTrackerCallback` + `load_callbacks_from_settings` |
+| `kader/harness/tools/` | `ToolLoader` + `load_tools_from_settings` |
+| `kader/harness/sessions.py` | `SessionsMetadataManager` + `aupdate_sessions_metadata` |
+| `kader/harness/theme.py` | `KADER_THEME` + `WELCOME_BANNER` (single source) |
+| `kader/harness/terminal/` | Thin re-export of the terminal harness (`cli.app.KaderApp`) |
+
+### Building a Harness
+
+Implement the `HarnessUI` protocol, then subclass `BaseHarness`:
+
+```python
+import asyncio
+
+from kader.harness import BaseHarness
+
+
+class MyUI:
+    """Any object implementing the HarnessUI protocol."""
+
+    def print_raw(self, *args, **kwargs): print(*args)
+    def print_user_message(self, message): print(f">>> {message}")
+    def print_assistant_message(self, message, model_name=None, usage_cost=None, session_title=None): print(message)
+    def print_system_message(self, message, style="kader.info"): print(message)
+    def print_panel(self, title, body, border_style="cyan"): print(title, body)
+    def print_table(self, title, columns, rows): print(title, rows)
+    def clear(self): pass
+    def start_spinner(self): pass
+    def stop_spinner(self): pass
+    def confirm_tool(self, message): return (True, None)      # auto-approve
+    def direct_execution(self, message, tool_name, tool_args=None): pass
+    def tool_execution_result(self, tool_name, success, result, tool_args=None): pass
+    def display_tool_content(self, tool_name, tool_args): pass
+    def command_output(self, output): print(output, end="")
+    def command_input(self): return None
+    def subagent_start(self, agent_name): pass
+    def subagent_end(self, agent_name): pass
+    async def choice(self, message, options): return None
+    async def prompt(self, text): return ""
+
+
+class MyHarness(BaseHarness):
+    name = "my_harness"          # workflow / session identity
+    use_persistence = True       # persist conversations (overrides settings)
+    interrupt_before_tool = True # ask before running tools (overrides settings)
+    # Optional: pin the planner in code (sub_agent_* likewise)
+    main_agent_provider = "google"
+    main_agent_model = "gemini-2.5-pro"
+
+    def __init__(self, session_id=None):
+        self.ui = MyUI()
+        super().__init__(session_id)
+
+
+harness = MyHarness()
+response = asyncio.run(harness.arun("Summarize the repository"))
+```
+
+A complete, runnable example lives in `examples/harness_headless.py`. The same
+harness can also be described in YAML instead of Python and run with plain
+output: `kader run --yaml harness.yaml [query]` (schema and details in
+[`harness/README.md`](harness/README.md)).
+
+Six settings-backed attributes — `use_persistence`, `interrupt_before_tool`
+and the four model ones (`main_agent_provider` / `main_agent_model` /
+`sub_agent_provider` / `sub_agent_model`) — default to the `settings.json`
+keys of the same names when a harness does not declare them; declaring them
+in code (as above) always wins and is never written back to the settings
+file. So the Kader CLI persists sessions and `kader chat` never does, the
+CLI's `interrupt_before_tool` comes from settings, and a harness that pins
+one or both agents in code keeps those models while `/models` and
+`/refresh` keep working for the settings-driven ones.
+
+Project-level `.kader` content (subagents, skills, commands, custom tools,
+callbacks) is discovered from the harness' `project_dir` instead of the
+process working directory: by default exactly `<cwd>/.kader`, and
+`walk_up_project_dir = True` uses the closest ancestor `.kader`. A YAML
+harness anchors on its own file's directory, so it carries its project
+wherever you launch it from (`harness.project_kader_dir` shows what was
+resolved).
+
+### The Terminal Harness
+
+The Rich + prompt_toolkit implementation lives in the top-level `cli` package (`cli.app.KaderApp`) and is re-exported by the harness:
+
+```python
+from kader.harness.terminal import KaderApp
+```
+
+`kader.harness` does **not** import `cli` at import time — the terminal harness is exposed lazily, so importing the framework does not pull in terminal dependencies beyond what `kader` already requires. Only `kader.harness.terminal` (or the lazy `kader.harness.KaderApp` attribute) imports `cli.app`. The `cli/*` modules (`cli/settings`, `cli/callbacks`, `cli/tools`, `cli/commands`, `cli/utils.py`, `cli/sessions_metadata.py`) are backward-compatible shims that re-export the harness modules, so existing imports (`from cli.settings import load_settings`, ...) keep working.
+
+See [`kader/harness/README.md`](harness/README.md) for full API details — the useful `BaseHarness` members (`arun`, `_handle_chat`, command handlers, `_refresh_settings`, `workflow` / `session_id`) and the class attributes that define harness identity (`name`, `executor_names`, `use_persistence`, `interrupt_before_tool`, `use_default_executor`, `main_agent_provider`, `main_agent_model`, `sub_agent_provider`, `sub_agent_model`, `memory_dir`, `valid_agent_ids`).
+
 ## Examples
 
 See the `examples/` directory for complete working examples:
@@ -1189,11 +1304,25 @@ See the `examples/` directory for complete working examples:
 | `openai_compatible_example.py` | OpenAI, Groq, OpenRouter |
 | `memory_example.py` | Memory management |
 | `todo_agent/main.py` | Todo-based planning agent |
+| `harness_headless.py` | Headless (non-terminal) harness built on `BaseHarness` |
+| `harness_yaml/reviewer.yaml` | Harness described in YAML, run with `kader run --yaml` |
+| `harness_yaml/.kader/subagents/docs-writer.yaml` | Project-level sub-agent for that harness |
+| `harness_yaml/.kader/subagents/datetime.yaml` | Date/time sub-agent using the custom tool below |
+| `harness_yaml/.kader/custom/tools/datetime_tool/` | Custom tool attached to the datetime sub-agent |
+| `harness_yaml/.kader/subagents/code-metrics.yaml` | Metrics sub-agent using the stats tool below |
+| `harness_yaml/.kader/custom/tools/file_stats_tool/` | Read-only file/directory stats tool (only for the code-metrics sub-agent) |
+| `harness_yaml/.kader/skills/tech-doc-structure/SKILL.md` | Document structure skill loaded by the docs-writer sub-agent |
 
 Run examples:
 ```bash
 cd examples
 python ollama_example.py
+
+# Headless harness (no terminal UI)
+python harness_headless.py "Summarize pyproject.toml"
+
+# YAML harness (plain terminal output, no fancy UI)
+kader run --yaml harness_yaml/reviewer.yaml "review this repo"
 ```
 
 ## API Reference
@@ -1214,6 +1343,12 @@ python ollama_example.py
 | `SlidingWindowConversationManager` | Conversation history |
 | `ToolOutputCompressor` | Token optimization |
 | `PlannerExecutorWorkflow` | Planning + execution workflow |
+| `BaseHarness` | UI-agnostic harness around a workflow (`kader.harness`) |
+| `HarnessUI` | Protocol every harness UI implements (`kader.harness`) |
+| `HarnessContext` | Surface built-in harness commands depend on (`kader.harness`) |
+| `KaderSettings` | Persistent settings (`~/.kader/settings.json`) |
+| `SessionsMetadataManager` | Sessions metadata lock file |
+| `KaderApp` | Terminal harness (`kader.harness.terminal` → `cli.app.KaderApp`) |
 
 ### Callback Classes
 

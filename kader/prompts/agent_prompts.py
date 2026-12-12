@@ -42,6 +42,10 @@ class KaderPlannerPrompt(PromptBase):
         kader_md_path = Path(".kader/KADER.md")
         kwargs.setdefault("kader_md_exists", kader_md_path.exists())
         kwargs.setdefault("subagents", [])
+        # Whether the built-in general-purpose "executor" sub-agent is part of
+        # the planner's tool registry; kept in sync with the workflow so the
+        # prompt never points at a tool the planner does not have.
+        kwargs.setdefault("default_executor", True)
         super().__init__(template_path="kader_planner.j2", **kwargs)
 
 

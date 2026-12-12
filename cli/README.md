@@ -393,7 +393,7 @@ Custom tools can be assigned to specific agents:
 }
 ```
 
-Agent options: `planner` | `executor` | `both` (default)
+Agent options: `planner` | `executor` | `both` (default) | `subagent` (never handed to the planner or executors — only referenced by sub-agents that list it in their `tools`)
 
 **For project-level tools** (in tool directory):
 Create an `agent.json` file in the tool directory:
@@ -475,24 +475,96 @@ Features:
 - See the current model for the selected agent
 - Changes are persisted to `~/.kader/settings.json`
 - Cancel at any step without changing the current model
+- Agents pinned in code show as `(pinned in code)` and are skipped — the
+  Kader CLI pins no model, so both agents are available here
 
 ## Project Structure
 
+The CLI is now a thin terminal harness built on `kader/harness`:
+
 ```
+kader/harness/            # Reusable harness (framework side)
+├── base.py               # BaseHarness — UI-agnostic harness logic
+├── ui.py                 # HarnessUI protocol implemented by every harness
+├── settings/             # KaderSettings + load/save/migrate
+├── commands/             # BaseCommand + /connect, /init, /refresh, /update
+├── callbacks/            # SubagentTrackerCallback + settings-driven loading
+├── tools/                # ToolLoader + settings-driven loading
+├── sessions.py           # Sessions metadata lock file
+├── project.py            # Project dir + closest-.kader resolution
+├── theme.py              # KADER_THEME + WELCOME_BANNER
+├── utils.py              # Command metadata and help text
+├── yaml_harness.py       # YAML harness: config loader, PlainUI, runner
+└── terminal/             # Thin re-export of cli.app.KaderApp
+
 cli/
-├── app.py          # Main application (Rich + prompt_toolkit)
-├── utils.py        # Constants and helpers
-├── (llm_factory.py moved to kader/providers/)
+├── app.py          # Terminal harness (Rich + prompt_toolkit) on BaseHarness
+├── utils.py        # Compatibility shim -> kader.harness.utils
+├── sessions_metadata.py  # Compatibility shim -> kader.harness.sessions
 ├── __init__.py     # Package exports
 ├── __main__.py     # Entry point
-├── settings/       # Persistent settings management
-│   ├── __init__.py
-│   └── settings.py      # KaderSettings dataclass + load/save
-└── commands/       # CLI command handlers
-    ├── __init__.py
-    ├── base.py          # Base command class
-    └── initialize.py    # /init command
+├── settings/       # Compatibility shim -> kader.harness.settings
+├── callbacks/      # Compatibility shim -> kader.harness.callbacks
+├── tools/          # Compatibility shim -> kader.harness.tools
+└── commands/       # Compatibility shim -> kader.harness.commands
 ```
+
+See `kader/harness/README.md` for how to build another harness (TUI, web,
+headless) and `examples/harness_headless.py` for a runnable example.
+
+## YAML Harness (`kader run`)
+
+Run a harness described by a YAML file with plain output — no Rich panels, no
+prompt_toolkit, no menus:
+
+```bash
+kader run --yaml harness.yaml "review the last commit"   # one-shot query
+kader run --yaml harness.yaml                            # plain stdin loop
+```
+
+```yaml
+name: reviewer
+use_persistence: false
+interrupt_before_tool: true
+main_agent_provider: opencode_go
+main_agent_model: gpt-6-luna
+sub_agent_provider: opencode_go
+sub_agent_model: gpt-6-luna
+valid_agent_ids: []
+# use_default_executor: false   # planner delegates only to .kader/subagents
+```
+
+- Every key overrides `~/.kader/settings.json` for that run and is never
+  written back; omitted keys keep their settings value (so `/models` still
+  governs them, and it skips YAML-pinned agents).
+- Invalid files fail fast: unknown keys, wrong types, unknown providers,
+  missing files and malformed YAML are reported together and the command
+  exits non-zero.
+- Tool calls are approved with `y` on stdin; when stdin is not a terminal
+  they are rejected instead of running unattended.
+- The harness' project is the YAML file's directory: project-level `.kader`
+  content (subagents, skills, commands, custom tools, callbacks) is found in
+  the closest `.kader` at or above it, so the config carries its project
+  wherever you launch it from. The runner prints it as
+  `[harness] project=... (.kader=...)`.
+
+The example ships a project-level sub-agent in
+`examples/harness_yaml/.kader/subagents/docs-writer.yaml`, which the planner
+can delegate to even when you launch it from the repository root. Project-level
+sub-agents are always enabled — no `settings.json` entry needed (only
+user-level sub-agents in `~/.kader/subagents` are gated by the `subagents`
+list).
+
+It also ships two custom tools in `.kader/custom/tools/` — `datetime_tool`
+and `file_stats_tool` — both kept off the planner and executors
+(`{"agent": "subagent"}`) so only the sub-agent that lists them in `tools:`
+gets them (`datetime`, `code-metrics`), plus the `tech-doc-structure` skill
+the `docs-writer` loads via its `skills:` list. Custom tools are handed to
+the workflow, so a sub-agent can reference them by name alongside the
+built-in ones.
+
+See `kader/harness/README.md` for the full schema and
+`examples/harness_yaml/reviewer.yaml` for a runnable example.
 
 ## Settings
 
@@ -506,7 +578,9 @@ Kader stores user preferences in `~/.kader/settings.json`. This file is created 
   "sub-agent-model": "glm-5:cloud",
   "auto-update": false,
   "callbacks": [],
-  "tools": []
+  "tools": [],
+  "use_persistence": false,
+  "interrupt_before_tool": true
 }
 ```
 
@@ -523,6 +597,12 @@ Settings are updated automatically when you switch models via `/models`. You can
 | `auto-update` | Automatically update Kader on startup | `false` |
 | `callbacks` | List of user-level callbacks to enable | `[]` |
 | `tools` | List of user-level custom tools to enable | `[]` |
+| `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
+| `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
+
+The interactive CLI always persists sessions (`use_persistence = True` in
+code) and takes `interrupt_before_tool` from this file, so set
+`"interrupt_before_tool": false` to stop asking before every tool run.
 
 ### Callbacks Configuration
 
@@ -555,6 +635,11 @@ When `auto-update` is set to `true`, Kader will automatically check for and inst
 ## Changing the Model
 
 Use the `/models` command to interactively switch models per agent. Kader supports multiple providers with the format `provider:model`.
+
+Both agents take their model from `~/.kader/settings.json`, and `/models`
+persists the choice there — it only ever changes settings-driven values, so a
+harness that pins `main_agent_*` / `sub_agent_*` in code keeps its model (see
+[`kader/harness/README.md`](kader/harness/README.md)).
 
 ### Supported Providers
 
