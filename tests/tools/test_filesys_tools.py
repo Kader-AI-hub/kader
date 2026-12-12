@@ -5,41 +5,24 @@ Tests ReadFileTool, ReadDirectoryTool, WriteFileTool, EditFileTool,
 GrepTool, and GlobTool functionality.
 """
 
-import importlib.util
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-# Get the absolute path to the tools directory
-_TOOLS_DIR = Path(__file__).parent.parent.parent / "kader" / "tools"
-
-
-def _load_module(name: str, path: Path):
-    """Load a module from a path and register it in sys.modules."""
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-# Load dependencies in order
-_base = _load_module("kader.tools.base", _TOOLS_DIR / "base.py")
-_protocol = _load_module("kader.tools.protocol", _TOOLS_DIR / "protocol.py")
-_utils = _load_module("kader.tools.utils", _TOOLS_DIR / "utils.py")
-_filesystem = _load_module("kader.tools.filesystem", _TOOLS_DIR / "filesystem.py")
-_filesys = _load_module("kader.tools.filesys", _TOOLS_DIR / "filesys.py")
-
-# Export the classes we need for tests
-ReadFileTool = _filesys.ReadFileTool
-ReadDirectoryTool = _filesys.ReadDirectoryTool
-WriteFileTool = _filesys.WriteFileTool
-EditFileTool = _filesys.EditFileTool
-GrepTool = _filesys.GrepTool
-GlobTool = _filesys.GlobTool
-get_filesystem_tools = _filesys.get_filesystem_tools
+# Import the real module. (Loading it by path under the name "kader.tools.base"
+# used to replace that module in sys.modules, so later imports — e.g. the
+# harness ToolLoader's `BaseTool` — ended up with a different class object and
+# `issubclass(...)` checks silently failed for the rest of the session.)
+from kader.tools.filesys import (
+    EditFileTool,
+    GlobTool,
+    GrepTool,
+    ReadDirectoryTool,
+    ReadFileTool,
+    WriteFileTool,
+    get_filesystem_tools,
+)
 
 
 @pytest.fixture
