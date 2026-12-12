@@ -1,0 +1,55 @@
+# Harness: reviewer — the YAML twin of examples/harness_headless.py
+#
+# Same overrides as HeadlessHarness, described in YAML instead of Python:
+# run it with the plain terminal runner (no Rich, no prompt_toolkit, no menus):
+#
+#   kader run --yaml examples/harness_yaml/reviewer.yaml "review the last commit"
+#   kader run --yaml examples/harness_yaml/reviewer.yaml      # plain stdin loop
+#
+# The harness' project is this file's directory: project-level .kader content
+# is discovered from the closest .kader at or above it — so this config finds
+# examples/harness_yaml/.kader/subagents/docs-writer.yaml no matter which
+# directory you launch it from. The runner prints the resolved directory as
+# `[harness] project=... (.kader=...)`.
+#
+# What the example ships in .kader/:
+#   subagents/docs-writer.yaml      documentation writer (read + write tools)
+#                                   + the tech-doc-structure skill
+#   skills/tech-doc-structure/      the document structure it must follow
+#   subagents/datetime.yaml         date/time assistant
+#   custom/tools/datetime_tool/     custom tool, attached to the datetime
+#                                   sub-agent via its `tools:` list and kept
+#                                   off the planner/executors with
+#                                   `agent.json` -> {"agent": "subagent"}
+#   subagents/code-metrics.yaml     size/structure metrics for files & dirs
+#   custom/tools/file_stats_tool/   read-only stats tool, only for the
+#                                   code-metrics sub-agent
+#                                   (`agent.json` -> {"agent": "subagent"})
+#
+# Project-level subagents are always enabled (no settings.json entry needed);
+# only user-level subagents in ~/.kader/subagents are gated by the `subagents`
+# list in ~/.kader/settings.json.
+#
+# Every key here is a programmatic override: it wins over
+# ~/.kader/settings.json and is never written back there. Keys you leave out
+# (here: executor_names, memory_dir) keep their settings value, so `/models`
+# still governs them — and it skips agents pinned here.
+#
+# Set `use_default_executor: false` (below) to drop the built-in general-purpose
+# executor, so the planner can only delegate to the workers in .kader/subagents.
+
+name: reviewer
+
+# override default Kader harness settings
+use_persistence: false
+interrupt_before_tool: true
+use_default_executor: false
+
+# change planner/executor models
+main_agent_provider: opencode_go
+main_agent_model: glm-5.3-flash
+sub_agent_provider: opencode_go
+sub_agent_model: gpt-6-luna
+
+# never write to the shared sessions metadata lock file
+valid_agent_ids: []
