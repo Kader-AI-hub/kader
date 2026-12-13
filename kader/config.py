@@ -145,10 +145,8 @@ ANTHROPIC_API_KEY=''
 
 
 _DEFAULT_SETTINGS = {
-    "main-agent-provider": "ollama",
-    "sub-agent-provider": "ollama",
-    "main-agent-model": "glm-5:cloud",
-    "sub-agent-model": "glm-5:cloud",
+    "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
+    "sub-agent": {"provider": "ollama", "model": "glm-5:cloud"},
     "callbacks": [],
     "tools": [],
     "subagents": [],

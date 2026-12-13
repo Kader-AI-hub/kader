@@ -126,14 +126,13 @@ Sessions are saved to `~/.kader/memory/sessions/` and include:
 
 ## Settings
 
-User preferences are stored in `~/.kader/settings.json`, created automatically on first run:
+User preferences are stored in `~/.kader/settings.json`, created automatically on first run.
+Each agent is one block holding its provider, model and thinking effort:
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "sub-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
-  "sub-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
+  "sub-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "auto-update": false,
   "callbacks": [],
   "tools": [],
@@ -145,10 +144,8 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| `main-agent-provider` | LLM provider for the planner agent | `ollama` |
-| `sub-agent-provider` | LLM provider for executor sub-agents | `ollama` |
-| `main-agent-model` | Model name for the planner agent | `glm-5:cloud` |
-| `sub-agent-model` | Model name for executor sub-agents | `glm-5:cloud` |
+| `main-agent` | Planner block: `provider`, `model` and `thinking-effort` | `ollama` / `glm-5:cloud` |
+| `sub-agent` | Executor block: `provider`, `model` and `thinking-effort` | `ollama` / `glm-5:cloud` |
 | `auto-update` | Automatically update Kader on startup | `false` |
 | `callbacks` | List of user-level callbacks to enable | `[]` |
 | `tools` | List of user-level custom tools to enable | `[]` |
@@ -156,15 +153,51 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 | `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
 | `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
 
-Settings are updated automatically when switching models via the `/models` CLI command. You can also edit the file directly.
+### Thinking effort
+
+`thinking-effort` is optional and controls how hard the model reasons on each
+request. Accepted values, from least to most compute:
+
+`none` · `minimal` · `low` · `medium` · `high` · `xhigh` · `max`
+
+```json
+{
+  "main-agent": {
+    "provider": "google",
+    "model": "gemini-4-neon",
+    "thinking-effort": "medium"
+  },
+  "sub-agent": {
+    "provider": "ollama",
+    "model": "glm-5:cloud",
+    "thinking-effort": "low"
+  }
+}
+```
+
+Omitting the key lets the model use its own default. Asking for a level a
+particular model does not support never breaks a run: Kader maps it to the
+nearest supported level and logs a warning (always-on thinking models clamp
+`none` up to their lowest level). The effort reaches the provider as its
+default `ModelConfig.reasoning_effort`, so it applies to every agent call the
+harness makes.
+
+!!! note "Migration"
+    The older flat keys (`main-agent-provider`, `main-agent-model`,
+    `sub-agent-provider`, `sub-agent-model`) are still read, with a warning,
+    and are rewritten into blocks the first time `kader` starts.
+
+Settings are updated automatically when switching models via the `/models` CLI command — the model changes, the configured `thinking-effort` stays. You can also edit the file directly.
 
 !!! note "Harness overrides"
     A harness may pin these values in code or in a harness YAML file —
-    `use_persistence`, `interrupt_before_tool`, `main_agent_provider`,
-    `main_agent_model`, `sub_agent_provider`, `sub_agent_model`. An explicit
-    programmatic value always wins over `settings.json` and is **never**
-    written back, so `/models` and `/refresh` only change the settings-driven
-    values. See [Harness](core-framework/harness.md#precedence-rule).
+    `use_persistence`, `interrupt_before_tool`, the `main_agent` /
+    `sub_agent` blocks and their legacy `main_agent_provider` /
+    `main_agent_model` / `sub_agent_provider` / `sub_agent_model`
+    shorthands. An explicit programmatic value always wins over
+    `settings.json` and is **never** written back, so `/models` and
+    `/refresh` only change the settings-driven values. See
+    [Harness](core-framework/harness.md#precedence-rule).
 
 ### Callbacks Configuration
 

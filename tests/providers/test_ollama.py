@@ -220,6 +220,7 @@ class TestOllamaProvider:
             options=provider._convert_config_to_options(config),
             tools=None,
             format=None,
+            think=None,
             stream=False,
         )
 
@@ -261,6 +262,7 @@ class TestOllamaProvider:
             options=provider._convert_config_to_options(config),
             tools=None,
             format=None,
+            think=None,
             stream=False,
         )
 

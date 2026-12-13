@@ -71,10 +71,12 @@ class MyHarness(BaseHarness):
     name = "my_harness"          # workflow / session identity
     use_persistence = True       # persist conversations (overrides settings)
     interrupt_before_tool = True # ask before running tools (overrides settings)
-    # Optional: pin the planner in code (sub_agent_* likewise); anything left
-    # None comes from ~/.kader/settings.json
-    main_agent_provider = "google"
-    main_agent_model = "gemini-2.5-pro"
+    # Optional: pin the planner in code (sub_agent likewise); anything left
+    # None comes from ~/.kader/settings.json. One block = provider + model +
+    # thinking effort (from kader.harness.settings import AgentModelSpec)
+    main_agent = AgentModelSpec(
+        provider="google", model="gemini-2.5-pro", thinking_effort="medium"
+    )
     valid_agent_ids = {"my_harness", "my_harness_planner"}
 
     def __init__(self, session_id=None):
@@ -100,22 +102,30 @@ kader run --yaml harness.yaml                   # plain stdin loop
 
 ```yaml
 name: reviewer                      # defaults to the file stem
-main_agent_provider: google         # programmatic override of settings.json
-main_agent_model: gemini-2.5-pro
 use_persistence: false              # omitted keys fall back to settings.json
 interrupt_before_tool: false
 use_default_executor: true          # false = only your own sub-agents
 executor_names: [executor]          # optional (currently not used)
 memory_dir: ~/.kader/memory         # optional, ~ expanded
 valid_agent_ids: [reviewer]         # optional, defaults to name + name_planner
-sub_agent_provider: ollama          # optional
-sub_agent_model: glm-5:cloud        # optional
+
+# One block per agent: provider, model and thinking effort together
+main_agent:
+  provider: google
+  model: gemini-2.5-pro
+  thinking_effort: medium           # optional: none|minimal|low|medium|high|xhigh|max
+sub_agent:                          # optional
+  provider: ollama
+  model: glm-5:cloud
+  thinking_effort: low
 ```
 
 Every key is a programmatic override, so the YAML wins over
 `~/.kader/settings.json` and is never written back there; keys you leave out
 keep their settings value (and therefore stay changeable with `/models`, which
-skips YAML-pinned agents).
+skips YAML-pinned agents). A block may declare only `thinking_effort` — the
+model then still comes from `settings.json`. The flat keys
+(`main_agent_provider` and friends) are deprecated but still accepted.
 
 In code:
 
@@ -169,10 +179,10 @@ enabled, while user-level ones in `~/.kader/subagents` need an entry in the
 | `executor_names` | `["executor"]` | Accepted for compatibility; not used by the workflow (see `use_default_executor`) |
 | `use_persistence` | `None` → `settings.json` (`false`) | Persist conversations to disk |
 | `interrupt_before_tool` | `None` → `settings.json` (`true`) | Require tool confirmation |
-| `main_agent_provider` | `None` → `settings.json` (`ollama`) | Planner provider |
-| `main_agent_model` | `None` → `settings.json` (`glm-5:cloud`) | Planner model |
-| `sub_agent_provider` | `None` → `settings.json` (`ollama`) | Executor provider |
-| `sub_agent_model` | `None` → `settings.json` (`glm-5:cloud`) | Executor model |
+| `main_agent` | `None` → `settings.json` | Planner block: `AgentModelSpec(provider, model, thinking_effort)` |
+| `sub_agent` | `None` → `settings.json` | Executor block: `AgentModelSpec(provider, model, thinking_effort)` |
+| `main_agent_provider` / `main_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the planner block |
+| `sub_agent_provider` / `sub_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the executor block |
 | `memory_dir` | `None` (`~/.kader/memory`) | Where sessions are stored |
 | `valid_agent_ids` | `None` (Kader CLI ids) | Agent ids accepted when scanning sessions |
 | `project_dir` | `None` → `Path.cwd()` | Root of the harness' project |
@@ -216,15 +226,20 @@ Rules:
   with it on (and no sub-agents) it points at the general `executor`.
 
 ```python
+from kader.harness.settings import AgentModelSpec
+
+
 class PinnedHarness(BaseHarness):
-    main_agent_provider = "google"      # pin the planner in code
-    main_agent_model = "gemini-2.5-pro"
-    # sub_agent_* stay None → settings.json
+    main_agent = AgentModelSpec(   # pin the planner in code
+        provider="google", model="gemini-2.5-pro", thinking_effort="medium"
+    )
+    # sub_agent stays None → settings.json
 ```
 
 Pinning either agent's provider or model also pins the agent: `/models` then
 offers only the settings-driven agents (and none when both are pinned) — to
-change a pinned model, change the attribute in code. The Kader CLI and
+change a pinned model, change the attribute in code. `/models` keeps an
+agent's `thinking_effort` when it switches its model. The Kader CLI and
 `kader chat` pin nothing model-wise (both agents come from settings, so
 `/models` works for both); the CLI hardcodes `use_persistence = True`,
 `kader chat` and `examples/harness_headless.py` hardcode

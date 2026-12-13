@@ -44,6 +44,8 @@ from .sessions import (
     aupdate_sessions_metadata,
 )
 from .settings import (
+    VALID_REASONING_EFFORTS,
+    AgentModelSpec,
     KaderSettings,
     ensure_settings_file,
     get_settings_path,
@@ -83,6 +85,8 @@ __all__ = [
     "HarnessUI",
     "HarnessContext",
     # Settings
+    "AgentModelSpec",
+    "VALID_REASONING_EFFORTS",
     "KaderSettings",
     "get_settings_path",
     "load_settings",

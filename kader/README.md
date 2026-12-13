@@ -1243,9 +1243,10 @@ class MyHarness(BaseHarness):
     name = "my_harness"          # workflow / session identity
     use_persistence = True       # persist conversations (overrides settings)
     interrupt_before_tool = True # ask before running tools (overrides settings)
-    # Optional: pin the planner in code (sub_agent_* likewise)
-    main_agent_provider = "google"
-    main_agent_model = "gemini-2.5-pro"
+    # Optional: pin the planner in code (sub_agent likewise)
+    main_agent = AgentModelSpec(
+        provider="google", model="gemini-2.5-pro", thinking_effort="medium"
+    )
 
     def __init__(self, session_id=None):
         self.ui = MyUI()
@@ -1261,11 +1262,12 @@ harness can also be described in YAML instead of Python and run with plain
 output: `kader run --yaml harness.yaml [query]` (schema and details in
 [`harness/README.md`](harness/README.md)).
 
-Six settings-backed attributes — `use_persistence`, `interrupt_before_tool`
-and the four model ones (`main_agent_provider` / `main_agent_model` /
-`sub_agent_provider` / `sub_agent_model`) — default to the `settings.json`
-keys of the same names when a harness does not declare them; declaring them
-in code (as above) always wins and is never written back to the settings
+Settings-backed attributes — `use_persistence`, `interrupt_before_tool` and
+the two model blocks (`main_agent` / `sub_agent`, each holding provider,
+model and `thinking_effort`, with `main_agent_provider` / `main_agent_model` /
+`sub_agent_provider` / `sub_agent_model` as legacy flat shorthands) — default
+to the `settings.json` values when a harness does not declare them; declaring
+them in code (as above) always wins and is never written back to the settings
 file. So the Kader CLI persists sessions and `kader chat` never does, the
 CLI's `interrupt_before_tool` comes from settings, and a harness that pins
 one or both agents in code keeps those models while `/models` and
@@ -1289,7 +1291,7 @@ from kader.harness.terminal import KaderApp
 
 `kader.harness` does **not** import `cli` at import time — the terminal harness is exposed lazily, so importing the framework does not pull in terminal dependencies beyond what `kader` already requires. Only `kader.harness.terminal` (or the lazy `kader.harness.KaderApp` attribute) imports `cli.app`. The `cli/*` modules (`cli/settings`, `cli/callbacks`, `cli/tools`, `cli/commands`, `cli/utils.py`, `cli/sessions_metadata.py`) are backward-compatible shims that re-export the harness modules, so existing imports (`from cli.settings import load_settings`, ...) keep working.
 
-See [`kader/harness/README.md`](harness/README.md) for full API details — the useful `BaseHarness` members (`arun`, `_handle_chat`, command handlers, `_refresh_settings`, `workflow` / `session_id`) and the class attributes that define harness identity (`name`, `executor_names`, `use_persistence`, `interrupt_before_tool`, `use_default_executor`, `main_agent_provider`, `main_agent_model`, `sub_agent_provider`, `sub_agent_model`, `memory_dir`, `valid_agent_ids`).
+See [`kader/harness/README.md`](harness/README.md) for full API details — the useful `BaseHarness` members (`arun`, `_handle_chat`, command handlers, `_refresh_settings`, `workflow` / `session_id`) and the class attributes that define harness identity (`name`, `executor_names`, `use_persistence`, `interrupt_before_tool`, `use_default_executor`, `main_agent`, `sub_agent`, `main_agent_provider`, `main_agent_model`, `sub_agent_provider`, `sub_agent_model`, `memory_dir`, `valid_agent_ids`).
 
 ## Examples
 

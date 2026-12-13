@@ -20,10 +20,15 @@ from .base import (
     ModelInfo,
     StreamChunk,
     Usage,
+    resolve_effort,
 )
+from .model_catalog import get_spec
 
 DEFAULT_LOCAL_HOST = "http://localhost:11434"
 DEFAULT_CLOUD_HOST = "https://ollama.com"
+
+# Ollama's `think` parameter accepts bool | "low" | "medium" | "high".
+OLLAMA_THINK_LEVELS: tuple[str, ...] = ("none", "low", "medium", "high")
 
 
 class OllamaProvider(BaseLLMProvider):
@@ -91,6 +96,27 @@ class OllamaProvider(BaseLLMProvider):
             seed=config.seed,
         )
 
+    def _resolve_think(self, config: ModelConfig) -> bool | str | None:
+        """Map Kader's effort vocabulary onto Ollama's ``think`` parameter.
+
+        Args:
+            config: The merged request configuration
+
+        Returns:
+            False (thinking off), "low"/"medium"/"high", or None to let the
+            model/server use its own default
+        """
+        effort = resolve_effort(
+            config.reasoning_effort,
+            supported=OLLAMA_THINK_LEVELS,
+            context=f"ollama:{self._model}",
+        )
+        if effort is None:
+            return None
+        if effort == "none":
+            return False
+        return effort
+
     def _parse_response(self, response) -> LLMResponse:
         """Parse Ollama ChatResponse to LLMResponse."""
         # Extract usage information
@@ -102,8 +128,13 @@ class OllamaProvider(BaseLLMProvider):
         # Extract content from message
         content = ""
         tool_calls = None
+        reasoning_content = None
         if hasattr(response, "message"):
             content = response.message.content or ""
+            thinking = getattr(response.message, "thinking", None)
+            reasoning_content = (
+                thinking if isinstance(thinking, str) and thinking else None
+            )
             if hasattr(response.message, "tool_calls") and response.message.tool_calls:
                 tool_calls = [
                     {
@@ -133,14 +164,21 @@ class OllamaProvider(BaseLLMProvider):
             finish_reason=finish_reason,
             tool_calls=tool_calls,
             raw_response=response,
+            reasoning_content=reasoning_content,
             created=getattr(response, "created_at", None),
         )
 
-    def _parse_stream_chunk(self, chunk, accumulated_content: str) -> StreamChunk:
+    def _parse_stream_chunk(
+        self, chunk, accumulated_content: str, accumulated_reasoning: str = ""
+    ) -> StreamChunk:
         """Parse streaming chunk to StreamChunk."""
         delta = ""
+        reasoning_delta = ""
         if hasattr(chunk, "message") and chunk.message.content:
             delta = chunk.message.content
+        if hasattr(chunk, "message"):
+            thinking = getattr(chunk.message, "thinking", None)
+            reasoning_delta = thinking if isinstance(thinking, str) else ""
 
         usage = None
         if getattr(chunk, "done", False):
@@ -161,6 +199,11 @@ class OllamaProvider(BaseLLMProvider):
             delta=delta,
             finish_reason=finish_reason,
             usage=usage,
+            reasoning_content=(
+                accumulated_reasoning + reasoning_delta
+                if (accumulated_reasoning or reasoning_delta)
+                else None
+            ),
         )
 
     # -------------------------------------------------------------------------
@@ -184,6 +227,7 @@ class OllamaProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         options = self._convert_config_to_options(merged_config)
+        think = self._resolve_think(merged_config)
 
         # Handle response format properly for Ollama
         format_param = None
@@ -201,6 +245,7 @@ class OllamaProvider(BaseLLMProvider):
             options=options,
             tools=merged_config.tools,
             format=format_param,
+            think=think,
             stream=False,
         )
 
@@ -225,6 +270,7 @@ class OllamaProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         options = self._convert_config_to_options(merged_config)
+        think = self._resolve_think(merged_config)
 
         # Handle response format properly for Ollama
         format_param = None
@@ -242,13 +288,19 @@ class OllamaProvider(BaseLLMProvider):
             options=options,
             tools=merged_config.tools,
             format=format_param,
+            think=think,
             stream=True,
         )
 
         accumulated_content = ""
+        accumulated_reasoning = ""
         for chunk in response_stream:
-            stream_chunk = self._parse_stream_chunk(chunk, accumulated_content)
+            stream_chunk = self._parse_stream_chunk(
+                chunk, accumulated_content, accumulated_reasoning
+            )
             accumulated_content = stream_chunk.content
+            if stream_chunk.reasoning_content:
+                accumulated_reasoning = stream_chunk.reasoning_content
             yield stream_chunk
 
             # Update tracking on final chunk
@@ -258,6 +310,7 @@ class OllamaProvider(BaseLLMProvider):
                     model=self._model,
                     usage=stream_chunk.usage,
                     finish_reason=stream_chunk.finish_reason,
+                    reasoning_content=accumulated_reasoning or None,
                 )
                 self._update_tracking(final_response)
 
@@ -282,6 +335,7 @@ class OllamaProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         options = self._convert_config_to_options(merged_config)
+        think = self._resolve_think(merged_config)
 
         # Handle response format properly for Ollama
         format_param = None
@@ -299,6 +353,7 @@ class OllamaProvider(BaseLLMProvider):
             options=options,
             tools=merged_config.tools,
             format=format_param,
+            think=think,
             stream=False,
         )
 
@@ -323,6 +378,7 @@ class OllamaProvider(BaseLLMProvider):
         """
         merged_config = self._merge_config(config)
         options = self._convert_config_to_options(merged_config)
+        think = self._resolve_think(merged_config)
 
         # Handle response format properly for Ollama
         format_param = None
@@ -340,13 +396,19 @@ class OllamaProvider(BaseLLMProvider):
             options=options,
             tools=merged_config.tools,
             format=format_param,
+            think=think,
             stream=True,
         )
 
         accumulated_content = ""
+        accumulated_reasoning = ""
         async for chunk in response_stream:
-            stream_chunk = self._parse_stream_chunk(chunk, accumulated_content)
+            stream_chunk = self._parse_stream_chunk(
+                chunk, accumulated_content, accumulated_reasoning
+            )
             accumulated_content = stream_chunk.content
+            if stream_chunk.reasoning_content:
+                accumulated_reasoning = stream_chunk.reasoning_content
             yield stream_chunk
 
             # Update tracking on final chunk
@@ -356,6 +418,7 @@ class OllamaProvider(BaseLLMProvider):
                     model=self._model,
                     usage=stream_chunk.usage,
                     finish_reason=stream_chunk.finish_reason,
+                    reasoning_content=accumulated_reasoning or None,
                 )
                 self._update_tracking(final_response)
 
@@ -414,6 +477,7 @@ class OllamaProvider(BaseLLMProvider):
 
     def get_model_info(self) -> ModelInfo | None:
         """Get information about the current model."""
+        spec = get_spec("ollama", self._model)
         try:
             info = self._client.show(self._model)
             return ModelInfo(
@@ -423,10 +487,22 @@ class OllamaProvider(BaseLLMProvider):
                 max_output_tokens=info.get("model_info", {}).get("max_output_tokens"),
                 supports_tools=True,
                 supports_streaming=True,
+                supports_reasoning=spec.reasoning if spec else False,
+                reasoning_effort_levels=(
+                    list(spec.effort_levels) if spec and spec.effort_levels else None
+                ),
+                default_reasoning_effort=spec.default_effort if spec else None,
+                thinking_always_on=spec.thinking_always_on if spec else False,
+                agentic=spec.agentic if spec else False,
                 capabilities={
                     "family": info.get("details", {}).get("family"),
                     "parameter_size": info.get("details", {}).get("parameter_size"),
                     "quantization": info.get("details", {}).get("quantization_level"),
+                    **(
+                        {"source": spec.source, "verified": spec.verified}
+                        if spec
+                        else {}
+                    ),
                 },
             )
         except Exception:

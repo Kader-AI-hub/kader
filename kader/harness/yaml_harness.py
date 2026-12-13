@@ -30,10 +30,11 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import yaml
+from loguru import logger
 
 from .base import BaseHarness
 from .project import resolve_project_kader_dir
-from .settings import KaderSettings
+from .settings import VALID_REASONING_EFFORTS, AgentModelSpec, KaderSettings
 
 __all__ = [
     "ALLOWED_KEYS",
@@ -56,6 +57,9 @@ ALLOWED_KEYS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
     "use_default_executor",
+    "main_agent",
+    "sub_agent",
+    # Legacy flat keys, still accepted (deprecated): see _PROVIDER_KEYS
     "main_agent_provider",
     "main_agent_model",
     "sub_agent_provider",
@@ -63,6 +67,10 @@ ALLOWED_KEYS: tuple[str, ...] = (
 )
 
 _BOOL_KEYS = ("use_persistence", "interrupt_before_tool", "use_default_executor")
+#: Per-agent block: provider + model + thinking effort in one mapping.
+_AGENT_BLOCK_KEYS = ("main_agent", "sub_agent")
+_AGENT_BLOCK_SUBKEYS = ("provider", "model", "thinking_effort")
+#: Legacy flat keys (deprecated in favour of the blocks above).
 _PROVIDER_KEYS = ("main_agent_provider", "sub_agent_provider")
 _MODEL_KEYS = ("main_agent_model", "sub_agent_model")
 _STR_KEYS = ("name", "memory_dir")
@@ -79,6 +87,11 @@ class HarnessConfig:
 
     Every field is optional: ``None`` means "not declared", so the value comes
     from ``~/.kader/settings.json`` (or the ``BaseHarness`` default).
+
+    The per-agent model configuration lives in one block per agent
+    (``main_agent`` / ``sub_agent``) holding provider, model and thinking
+    effort. The historical flat properties (``main_agent_provider`` and
+    friends) are read-only views onto those blocks.
     """
 
     name: str | None = None
@@ -88,13 +101,33 @@ class HarnessConfig:
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
     use_default_executor: bool | None = None
-    main_agent_provider: str | None = None
-    main_agent_model: str | None = None
-    sub_agent_provider: str | None = None
-    sub_agent_model: str | None = None
+    main_agent: AgentModelSpec | None = None
+    sub_agent: AgentModelSpec | None = None
     #: Absolute path of the file this config was loaded from; the harness
     #: anchors its project-level ``.kader`` discovery on its directory.
     source_path: Path | None = None
+
+    # ── Legacy flat views (read-only) ────────────────────────────────
+
+    @property
+    def main_agent_provider(self) -> str | None:
+        """Planner provider (legacy view of ``main_agent``)."""
+        return self.main_agent.provider if self.main_agent else None
+
+    @property
+    def main_agent_model(self) -> str | None:
+        """Planner model (legacy view of ``main_agent``)."""
+        return self.main_agent.model if self.main_agent else None
+
+    @property
+    def sub_agent_provider(self) -> str | None:
+        """Executor provider (legacy view of ``sub_agent``)."""
+        return self.sub_agent.provider if self.sub_agent else None
+
+    @property
+    def sub_agent_model(self) -> str | None:
+        """Executor model (legacy view of ``sub_agent``)."""
+        return self.sub_agent.model if self.sub_agent else None
 
 
 # ── Loading / validation ──────────────────────────────────────────────
@@ -157,6 +190,7 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
 
     errors: list[str] = []
     values: dict[str, Any] = {}
+    flat: dict[str, str] = {}
 
     for key, value in data.items():
         if key not in ALLOWED_KEYS:
@@ -170,6 +204,10 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
                 errors.append(f"{key!r} must be true/false, got {_type_name(value)}")
                 continue
             values[key] = value
+        elif key in _AGENT_BLOCK_KEYS:
+            spec = _parse_agent_block(key, value, errors)
+            if spec is not None:
+                values[key] = spec
         elif key in _PROVIDER_KEYS:
             if not isinstance(value, str) or not value:
                 errors.append(
@@ -182,12 +220,12 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
                     f"(valid providers: {', '.join(sorted(KaderSettings.VALID_PROVIDERS))})"
                 )
                 continue
-            values[key] = value
+            flat[key] = value
         elif key in _MODEL_KEYS:
             if not isinstance(value, str) or not value:
                 errors.append(f"{key!r} must be a model name, got {_type_name(value)}")
                 continue
-            values[key] = value
+            flat[key] = value
         elif key in _STR_KEYS:
             if not isinstance(value, str) or not value:
                 errors.append(
@@ -203,6 +241,25 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
                 continue
             values[key] = list(value)
 
+    # Legacy flat keys become the block they used to describe. A declared
+    # block always wins over the flat keys of the same agent.
+    for prefix in _AGENT_BLOCK_KEYS:
+        provider = flat.get(f"{prefix}_provider")
+        model = flat.get(f"{prefix}_model")
+        if provider is None and model is None:
+            continue
+        if prefix in values:
+            logger.warning(
+                f"{config_path}: '{prefix}' block wins over the deprecated "
+                f"flat keys ({prefix}_provider / {prefix}_model)"
+            )
+            continue
+        logger.warning(
+            f"{config_path}: {prefix}_provider / {prefix}_model are deprecated; "
+            f"use the '{prefix}:' block instead"
+        )
+        values[prefix] = AgentModelSpec(provider=provider, model=model)
+
     if errors:
         raise HarnessConfigError(f"{config_path}: " + "; ".join(errors))
 
@@ -211,6 +268,63 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
         config.name = config_path.stem
     config.source_path = config_path.resolve()
     return config
+
+
+def _parse_agent_block(
+    key: str, value: Any, errors: list[str]
+) -> AgentModelSpec | None:
+    """Validate one ``main_agent`` / ``sub_agent`` mapping.
+
+    Args:
+        key: The YAML key (``main_agent`` or ``sub_agent``), for messages.
+        value: The raw value from the file.
+        errors: Collector that a failure is appended to.
+
+    Returns:
+        The parsed spec, or None when the block was invalid.
+    """
+    if not isinstance(value, dict):
+        errors.append(
+            f"{key!r} must be a mapping of "
+            f"{'/'.join(_AGENT_BLOCK_SUBKEYS)}, got {_type_name(value)}"
+        )
+        return None
+
+    unknown = [k for k in value if k not in _AGENT_BLOCK_SUBKEYS]
+    if unknown:
+        errors.append(
+            f"{key!r} has unknown key(s) {', '.join(repr(k) for k in unknown)} "
+            f"(valid keys: {', '.join(_AGENT_BLOCK_SUBKEYS)})"
+        )
+        return None
+
+    for subkey in ("provider", "model"):
+        raw = value.get(subkey)
+        if raw is not None and (not isinstance(raw, str) or not raw):
+            errors.append(
+                f"{key!r} {subkey} must be a non-empty string, got {_type_name(raw)}"
+            )
+            return None
+
+    effort = value.get("thinking_effort")
+    if effort is not None and (
+        not isinstance(effort, str) or effort not in VALID_REASONING_EFFORTS
+    ):
+        errors.append(
+            f"{key!r} has unknown thinking_effort {effort!r} "
+            f"(valid values: {', '.join(VALID_REASONING_EFFORTS)})"
+        )
+        return None
+
+    try:
+        return AgentModelSpec(
+            provider=value.get("provider"),
+            model=value.get("model"),
+            thinking_effort=effort,
+        )
+    except ValueError as exc:
+        errors.append(f"{key!r}: {exc}")
+        return None
 
 
 # ── Plain-text UI ─────────────────────────────────────────────────────
@@ -418,14 +532,18 @@ class YamlHarness(BaseHarness):
             "use_persistence",
             "interrupt_before_tool",
             "use_default_executor",
-            "main_agent_provider",
-            "main_agent_model",
-            "sub_agent_provider",
-            "sub_agent_model",
         ):
             value = getattr(config, attr)
             if value is not None:
                 setattr(self, attr, value)
+
+        # One block per agent: provider, model and thinking effort together.
+        # Assigned before super().__init__() so the base class treats them as
+        # programmatic declarations (they win over settings.json).
+        if config.main_agent is not None:
+            self.main_agent = config.main_agent
+        if config.sub_agent is not None:
+            self.sub_agent = config.sub_agent
 
         super().__init__()
 

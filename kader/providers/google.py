@@ -12,6 +12,7 @@ from google import genai
 from google.api_core import exceptions as google_exceptions
 from google.api_core import retry
 from google.genai import types
+from loguru import logger
 
 # Import config to ensure ~/.kader/.env is loaded
 import kader.config  # noqa: F401
@@ -26,7 +27,15 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
+    resolve_effort,
 )
+from .model_catalog import get_spec
+
+# Thinking levels the installed google-genai SDK accepts (ThinkingLevel enum).
+# The catalog may know higher levels (e.g. XHIGH on Gemini 4 Neon) that this
+# SDK version cannot express; those clamp down to the highest level it has.
+SDK_THINKING_LEVELS: tuple[str, ...] = ("minimal", "low", "medium", "high")
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -76,7 +85,68 @@ GEMINI_RETRY_CONFIG_ASYNC = retry.AsyncRetry(
 )
 
 # Pricing data for Gemini models (per 1M tokens, in USD)
+# Source: https://ai.google.dev/pricing - verified 2026-12-10
+# Gemini 4 output prices include thinking tokens; thinking cannot be disabled.
 GEMINI_PRICING: dict[str, ModelPricing] = {
+    # Gemini 4 family (agentic frontier; implicit caching only)
+    "gemini-4-carbon": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    "gemini-4-neon": ModelPricing(
+        input_cost_per_million=3.00,
+        output_cost_per_million=15.00,
+        cached_input_cost_per_million=0.15,
+    ),
+    "gemini-4-hydrogen": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=7.50,
+        cached_input_cost_per_million=0.075,
+    ),
+    # Deprecated 2026-12-01; calls auto-route to Carbon from 2026-12-15
+    "gemini-4-argon": ModelPricing(
+        input_cost_per_million=4.00,
+        output_cost_per_million=20.00,
+        cached_input_cost_per_million=0.20,
+    ),
+    # Gemini 3.x family. 3.8 Flash intro pricing ($0.75/$3.75) runs through
+    # 2026-12-31 and then moves to $1.50/$7.50.
+    "gemini-3.8-flash": ModelPricing(
+        input_cost_per_million=0.75,
+        output_cost_per_million=3.75,
+        cached_input_cost_per_million=0.075,
+    ),
+    "gemini-3.5-flash": ModelPricing(
+        input_cost_per_million=1.50,
+        output_cost_per_million=9.00,
+        cached_input_cost_per_million=0.15,
+    ),
+    "gemini-3.5-flash-lite": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=2.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    "gemini-3-flash": ModelPricing(
+        input_cost_per_million=0.50,
+        output_cost_per_million=3.00,
+        cached_input_cost_per_million=0.05,
+    ),
+    "gemini-3.1-flash-lite": ModelPricing(
+        input_cost_per_million=0.25,
+        output_cost_per_million=1.50,
+        cached_input_cost_per_million=0.03,
+    ),
+    # Gemini 3.1 Pro steps up above 200K input
+    "gemini-3.1-pro": ModelPricing(
+        input_cost_per_million=2.00,
+        output_cost_per_million=12.00,
+        cached_input_cost_per_million=0.20,
+        long_context_threshold_tokens=200_000,
+        long_context_input_cost_per_million=4.00,
+        long_context_output_cost_per_million=18.00,
+    ),
+    # Gemini 2.5 / 2.0 generation (still served; legacy)
     "gemini-2.5-flash": ModelPricing(
         input_cost_per_million=0.15,
         output_cost_per_million=0.60,
@@ -255,7 +325,56 @@ class GoogleProvider(BaseLLMProvider):
             if resp_format_type == "json_object":
                 generate_config.response_mime_type = "application/json"
 
+        self._apply_thinking_config(generate_config, config)
+
         return generate_config
+
+    def _apply_thinking_config(
+        self, generate_config: types.GenerateContentConfig, config: ModelConfig
+    ) -> None:
+        """Set thinking parameters on a GenerateContentConfig in place.
+
+        Reasoning models get ``thinking_level`` (mapped from Kader's effort
+        vocabulary onto Google's enum) with ``include_thoughts`` so the
+        thinking trace can be surfaced as ``reasoning_content``. Legacy models
+        keep the numeric ``thinking_budget`` path.
+
+        Args:
+            generate_config: Config being built (mutated in place)
+            config: The merged request configuration
+        """
+        spec = get_spec("google", self._model)
+
+        if spec is None or not spec.reasoning:
+            if config.thinking_budget is not None:
+                generate_config.thinking_config = types.ThinkingConfig(
+                    thinking_budget=config.thinking_budget
+                )
+            return
+
+        # Levels the installed SDK can express (see SDK_THINKING_LEVELS)
+        supported = tuple(
+            level for level in spec.effort_levels if level in SDK_THINKING_LEVELS
+        )
+        default = (
+            spec.default_effort if spec.default_effort in SDK_THINKING_LEVELS else None
+        )
+        effort = resolve_effort(
+            config.reasoning_effort,
+            supported=supported or None,
+            default=default,
+            context=f"google:{self._model}",
+        )
+
+        thinking_kwargs: dict = {"include_thoughts": True}
+        if effort in SDK_THINKING_LEVELS:
+            thinking_kwargs["thinking_level"] = effort.upper()
+        if config.thinking_budget is not None:
+            logger.warning(
+                f"thinking_budget is not supported by {self._model}; ignoring it"
+            )
+
+        generate_config.thinking_config = types.ThinkingConfig(**thinking_kwargs)
 
     def _convert_tools_to_google_format(
         self, tools: list[dict]
@@ -310,11 +429,45 @@ class GoogleProvider(BaseLLMProvider):
         # Wrap all function declarations in a single Tool
         return [types.Tool(function_declarations=function_declarations)]
 
+    @staticmethod
+    def _usage_from_metadata(usage_metadata) -> Usage:
+        """Build a Usage from Google's usage metadata.
+
+        Thinking tokens are reported separately in ``thoughts_token_count``
+        and are billed as output, so they are folded into the completion
+        total when Google's own totals show they were not already counted.
+        """
+
+        def _int(value) -> int:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return 0
+
+        prompt = _int(getattr(usage_metadata, "prompt_token_count", 0))
+        candidates = _int(getattr(usage_metadata, "candidates_token_count", 0))
+        thoughts = _int(getattr(usage_metadata, "thoughts_token_count", 0))
+        total = _int(getattr(usage_metadata, "total_token_count", 0))
+
+        completion = candidates
+        if thoughts and total and prompt + candidates + thoughts == total:
+            completion = candidates + thoughts
+
+        return Usage(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            cached_tokens=_int(
+                getattr(usage_metadata, "cached_content_token_count", 0)
+            ),
+            reasoning_tokens=thoughts,
+        )
+
     def _parse_response(self, response, model: str) -> LLMResponse:
         """Parse Google GenAI response to LLMResponse."""
         # Extract content
         content = ""
         tool_calls = None
+        thought_parts: list[str] = []
 
         if response.candidates and len(response.candidates) > 0:
             candidate = response.candidates[0]
@@ -324,7 +477,10 @@ class GoogleProvider(BaseLLMProvider):
 
                 for part in candidate.content.parts:
                     if hasattr(part, "text") and part.text:
-                        text_parts.append(part.text)
+                        if getattr(part, "thought", None) is True:
+                            thought_parts.append(part.text)
+                        else:
+                            text_parts.append(part.text)
                     if hasattr(part, "function_call") and part.function_call:
                         fc = part.function_call
                         function_call_data = {
@@ -352,18 +508,7 @@ class GoogleProvider(BaseLLMProvider):
         # Extract usage
         usage = Usage()
         if hasattr(response, "usage_metadata") and response.usage_metadata:
-            usage = Usage(
-                prompt_tokens=getattr(response.usage_metadata, "prompt_token_count", 0)
-                or 0,
-                completion_tokens=getattr(
-                    response.usage_metadata, "candidates_token_count", 0
-                )
-                or 0,
-                cached_tokens=getattr(
-                    response.usage_metadata, "cached_content_token_count", 0
-                )
-                or 0,
-            )
+            usage = self._usage_from_metadata(response.usage_metadata)
 
         # Determine finish reason
         finish_reason = "stop"
@@ -391,21 +536,30 @@ class GoogleProvider(BaseLLMProvider):
             cost=cost,
             tool_calls=tool_calls,
             raw_response=response,
+            reasoning_content="".join(thought_parts) or None,
         )
 
     def _parse_stream_chunk(
-        self, chunk, accumulated_content: str, model: str
+        self,
+        chunk,
+        accumulated_content: str,
+        model: str,
+        accumulated_reasoning: str = "",
     ) -> StreamChunk:
         """Parse streaming chunk to StreamChunk."""
         delta = ""
         tool_calls = None
+        reasoning_delta = ""
 
         if chunk.candidates and len(chunk.candidates) > 0:
             candidate = chunk.candidates[0]
             if candidate.content and candidate.content.parts:
                 for part in candidate.content.parts:
                     if hasattr(part, "text") and part.text:
-                        delta = part.text
+                        if getattr(part, "thought", None) is True:
+                            reasoning_delta = part.text
+                        else:
+                            delta = part.text
                     if hasattr(part, "function_call") and part.function_call:
                         fc = part.function_call
                         tool_call_data = {
@@ -427,14 +581,7 @@ class GoogleProvider(BaseLLMProvider):
         # Extract usage from final chunk
         usage = None
         if hasattr(chunk, "usage_metadata") and chunk.usage_metadata:
-            usage = Usage(
-                prompt_tokens=getattr(chunk.usage_metadata, "prompt_token_count", 0)
-                or 0,
-                completion_tokens=getattr(
-                    chunk.usage_metadata, "candidates_token_count", 0
-                )
-                or 0,
-            )
+            usage = self._usage_from_metadata(chunk.usage_metadata)
 
         # Determine finish reason
         finish_reason = None
@@ -453,6 +600,11 @@ class GoogleProvider(BaseLLMProvider):
             finish_reason=finish_reason,
             usage=usage,
             tool_calls=tool_calls,
+            reasoning_content=(
+                accumulated_reasoning + reasoning_delta
+                if (accumulated_reasoning or reasoning_delta)
+                else None
+            ),
         )
 
     # -------------------------------------------------------------------------
@@ -523,11 +675,14 @@ class GoogleProvider(BaseLLMProvider):
         response_stream = _generate_with_retry()
 
         accumulated_content = ""
+        accumulated_reasoning = ""
         for chunk in response_stream:
             stream_chunk = self._parse_stream_chunk(
-                chunk, accumulated_content, self._model
+                chunk, accumulated_content, self._model, accumulated_reasoning
             )
             accumulated_content = stream_chunk.content
+            if stream_chunk.reasoning_content:
+                accumulated_reasoning = stream_chunk.reasoning_content
             yield stream_chunk
 
             # Update tracking on final chunk
@@ -538,6 +693,7 @@ class GoogleProvider(BaseLLMProvider):
                     usage=stream_chunk.usage,
                     finish_reason=stream_chunk.finish_reason,
                     cost=self.estimate_cost(stream_chunk.usage),
+                    reasoning_content=accumulated_reasoning or None,
                 )
                 self._update_tracking(final_response)
 
@@ -609,11 +765,14 @@ class GoogleProvider(BaseLLMProvider):
         response_stream = await _generate_with_retry()
 
         accumulated_content = ""
+        accumulated_reasoning = ""
         async for chunk in response_stream:
             stream_chunk = self._parse_stream_chunk(
-                chunk, accumulated_content, self._model
+                chunk, accumulated_content, self._model, accumulated_reasoning
             )
             accumulated_content = stream_chunk.content
+            if stream_chunk.reasoning_content:
+                accumulated_reasoning = stream_chunk.reasoning_content
             yield stream_chunk
 
             # Update tracking on final chunk
@@ -624,6 +783,7 @@ class GoogleProvider(BaseLLMProvider):
                     usage=stream_chunk.usage,
                     finish_reason=stream_chunk.finish_reason,
                     cost=self.estimate_cost(stream_chunk.usage),
+                    reasoning_content=accumulated_reasoning or None,
                 )
                 self._update_tracking(final_response)
 
@@ -679,15 +839,8 @@ class GoogleProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
-        # Try to find exact pricing, then fall back to base model name
-        pricing = GEMINI_PRICING.get(self._model)
-
-        if not pricing:
-            # Try to match by prefix (e.g., "gemini-2.5-flash-preview" -> "gemini-2.5-flash")
-            for model_prefix, model_pricing in GEMINI_PRICING.items():
-                if self._model.startswith(model_prefix):
-                    pricing = model_pricing
-                    break
+        # Try to find exact pricing, then fall back to prefix matching
+        pricing = find_pricing(GEMINI_PRICING, self._model)
 
         if not pricing:
             # Default to gemini-2.5-flash pricing if unknown model
@@ -707,23 +860,41 @@ class GoogleProvider(BaseLLMProvider):
 
     def get_model_info(self) -> ModelInfo | None:
         """Get information about the current model."""
+        spec = get_spec("google", self._model)
         try:
             model_info = self._client.models.get(model=self._model)
+
+            capabilities: dict = {
+                "display_name": getattr(model_info, "display_name", None),
+                "description": getattr(model_info, "description", None),
+            }
+            if spec:
+                capabilities.update(
+                    {
+                        "source": spec.source,
+                        "verified": spec.verified,
+                        "notes": spec.notes,
+                    }
+                )
 
             return ModelInfo(
                 name=self._model,
                 provider="google",
                 context_window=getattr(model_info, "input_token_limit", 0) or 128000,
                 max_output_tokens=getattr(model_info, "output_token_limit", None),
-                pricing=GEMINI_PRICING.get(self._model),
+                pricing=find_pricing(GEMINI_PRICING, self._model),
                 supports_tools=True,
                 supports_streaming=True,
                 supports_json_mode=True,
                 supports_vision=True,
-                capabilities={
-                    "display_name": getattr(model_info, "display_name", None),
-                    "description": getattr(model_info, "description", None),
-                },
+                supports_reasoning=spec.reasoning if spec else False,
+                reasoning_effort_levels=(
+                    list(spec.effort_levels) if spec and spec.effort_levels else None
+                ),
+                default_reasoning_effort=spec.default_effort if spec else None,
+                thinking_always_on=spec.thinking_always_on if spec else False,
+                agentic=spec.agentic if spec else False,
+                capabilities=capabilities,
             )
         except Exception:
             return None

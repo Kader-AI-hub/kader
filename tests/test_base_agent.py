@@ -260,3 +260,37 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_get_run_config_preserves_reasoning_fields():
+    """Regression test: registering tools must not drop config fields.
+
+    _get_run_config used to rebuild ModelConfig by hand, silently losing
+    reasoning_effort, thinking_budget, presence_penalty, seed and
+    response_format whenever the agent had tools.
+    """
+    agent = BaseAgent(
+        name="cfg_agent",
+        system_prompt="Sys",
+        tools=[EchoTool()],
+        provider=MockLLMProvider(),
+    )
+    config = ModelConfig(
+        temperature=0.3,
+        reasoning_effort="high",
+        thinking_budget=4096,
+        presence_penalty=0.5,
+        seed=7,
+        response_format={"type": "json_object"},
+    )
+
+    run_config = agent._get_run_config(config)
+
+    assert run_config.reasoning_effort == "high"
+    assert run_config.thinking_budget == 4096
+    assert run_config.presence_penalty == 0.5
+    assert run_config.seed == 7
+    assert run_config.response_format == {"type": "json_object"}
+    assert run_config.temperature == 0.3
+    # Tools are injected alongside the preserved fields
+    assert run_config.tools

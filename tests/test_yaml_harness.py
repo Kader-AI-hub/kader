@@ -18,7 +18,7 @@ from kader.harness import (
     run_yaml_harness,
 )
 from kader.harness.base import BaseHarness
-from kader.harness.settings import load_settings, save_settings
+from kader.harness.settings import AgentModelSpec, load_settings, save_settings
 from kader.tools import get_cached_default_registry
 from kader.workflows.subagents import SubagentLoader, load_subagents_from_settings
 
@@ -508,3 +508,219 @@ def test_run_yaml_harness_loop(tmp_path: Path, monkeypatch, capsys) -> None:
     out = capsys.readouterr().out
     assert "[harness] planner=" in out
     assert "Type a message" in out
+
+
+# ── Per-agent blocks (provider + model + thinking effort) ────────────
+
+
+def test_load_agent_blocks(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        name: reviewer
+        main_agent:
+          provider: google
+          model: gemini-4-neon
+          thinking_effort: medium
+        sub_agent:
+          provider: ollama
+          model: glm-5:cloud
+        """,
+    )
+
+    config = load_harness_config(path)
+
+    assert config.main_agent is not None
+    assert config.main_agent.provider == "google"
+    assert config.main_agent.model == "gemini-4-neon"
+    assert config.main_agent.thinking_effort == "medium"
+    assert config.sub_agent is not None
+    assert config.sub_agent.provider == "ollama"
+    # An unset effort stays unset so settings.json can provide one
+    assert config.sub_agent.thinking_effort is None
+
+    # Legacy flat views keep working
+    assert config.main_agent_provider == "google"
+    assert config.main_agent_model == "gemini-4-neon"
+    assert config.sub_agent_provider == "ollama"
+    assert config.sub_agent_model == "glm-5:cloud"
+
+
+def test_block_with_only_an_effort(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          thinking_effort: low
+        """,
+    )
+
+    config = load_harness_config(path)
+
+    assert config.main_agent is not None
+    assert config.main_agent.thinking_effort == "low"
+    assert config.main_agent.provider is None
+    assert config.main_agent_provider is None
+
+
+def test_unknown_block_subkey_raises(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          provider: google
+          temperature: 0.5
+        """,
+    )
+
+    with pytest.raises(HarnessConfigError, match="unknown key"):
+        load_harness_config(path)
+
+
+def test_invalid_effort_in_block_raises(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          provider: google
+          thinking_effort: warp
+        """,
+    )
+
+    with pytest.raises(HarnessConfigError, match="thinking_effort"):
+        load_harness_config(path)
+
+
+def test_non_mapping_block_raises(tmp_path: Path) -> None:
+    path = _write_yaml(tmp_path, "main_agent: google\n")
+
+    with pytest.raises(HarnessConfigError, match="must be a mapping"):
+        load_harness_config(path)
+
+
+def test_invalid_provider_in_block_raises(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          provider: nope
+          model: some-model
+        """,
+    )
+
+    with pytest.raises(HarnessConfigError, match="Invalid provider"):
+        load_harness_config(path)
+
+
+def test_empty_string_in_block_raises(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          provider: ""
+        """,
+    )
+
+    with pytest.raises(HarnessConfigError, match="provider must be"):
+        load_harness_config(path)
+
+
+def test_legacy_flat_keys_still_load(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        name: legacy
+        main_agent_provider: google
+        main_agent_model: gemini-2.5-pro
+        """,
+    )
+
+    config = load_harness_config(path)
+
+    assert config.main_agent is not None
+    assert config.main_agent.provider == "google"
+    assert config.main_agent.model == "gemini-2.5-pro"
+    assert config.main_agent_provider == "google"
+    assert config.main_agent_model == "gemini-2.5-pro"
+
+
+def test_block_wins_over_flat_keys(tmp_path: Path) -> None:
+    path = _write_yaml(
+        tmp_path,
+        """
+        main_agent:
+          provider: google
+          model: gemini-4-neon
+        main_agent_provider: ollama
+        main_agent_model: glm-5:cloud
+        """,
+    )
+
+    config = load_harness_config(path)
+
+    assert config.main_agent is not None
+    assert config.main_agent.provider == "google"
+    assert config.main_agent.model == "gemini-4-neon"
+
+
+def test_build_yaml_harness_applies_the_block(tmp_path: Path, monkeypatch) -> None:
+    _stub_workflow_creation(monkeypatch)
+    path = _write_yaml(
+        tmp_path,
+        """
+        name: with_effort
+        main_agent:
+          provider: google
+          model: gemini-4-neon
+          thinking_effort: medium
+        """,
+    )
+
+    harness = build_yaml_harness(path)
+
+    assert harness.main_agent is not None
+    assert harness.main_agent.thinking_effort == "medium"
+    assert harness._current_model == "google:gemini-4-neon"
+    assert harness._current_effort == "medium"
+    # Nothing declared for the executor: settings provides it
+    assert harness._current_sub_model
+
+
+def test_effort_falls_back_to_settings_when_yaml_omits_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _stub_workflow_creation(monkeypatch)
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="ollama", model="glm-5:cloud", thinking_effort="high"
+        )
+    )
+    path = _write_yaml(tmp_path, "name: from_settings\n")
+
+    harness = build_yaml_harness(path)
+
+    assert harness._current_model == "ollama:glm-5:cloud"
+    assert harness._current_effort == "high"
+
+
+def test_yaml_effort_overrides_settings_effort(tmp_path: Path, monkeypatch) -> None:
+    _stub_workflow_creation(monkeypatch)
+    _write_settings(
+        main_agent=AgentModelSpec(
+            provider="ollama", model="glm-5:cloud", thinking_effort="high"
+        )
+    )
+    path = _write_yaml(
+        tmp_path,
+        """
+        name: yaml_wins
+        main_agent:
+          thinking_effort: low
+        """,
+    )
+
+    harness = build_yaml_harness(path)
+
+    # Model from settings, effort from the YAML block
+    assert harness._current_model == "ollama:glm-5:cloud"
+    assert harness._current_effort == "low"

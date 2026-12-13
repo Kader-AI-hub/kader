@@ -105,10 +105,10 @@ YAML-driven one lives in `examples/harness_yaml/`.
 | `executor_names` | `["executor"]` | Accepted for compatibility; not used by the workflow (see `use_default_executor`) |
 | `use_persistence` | `None` → `settings.json` (`false`) | Persist conversations to disk |
 | `interrupt_before_tool` | `None` → `settings.json` (`true`) | Require tool confirmation |
-| `main_agent_provider` | `None` → `settings.json` (`ollama`) | Planner provider |
-| `main_agent_model` | `None` → `settings.json` (`glm-5:cloud`) | Planner model |
-| `sub_agent_provider` | `None` → `settings.json` (`ollama`) | Executor provider |
-| `sub_agent_model` | `None` → `settings.json` (`glm-5:cloud`) | Executor model |
+| `main_agent` | `None` → `settings.json` | Planner block: `AgentModelSpec(provider, model, thinking_effort)` |
+| `sub_agent` | `None` → `settings.json` | Executor block: `AgentModelSpec(provider, model, thinking_effort)` |
+| `main_agent_provider` / `main_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the planner block |
+| `sub_agent_provider` / `sub_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the executor block |
 | `memory_dir` | `None` (`~/.kader/memory`) | Where sessions are stored |
 | `valid_agent_ids` | `None` (Kader CLI ids) | Agent ids accepted when scanning sessions |
 | `project_dir` | `None` → `Path.cwd()` | Root of the harness' project |
@@ -117,25 +117,37 @@ YAML-driven one lives in `examples/harness_yaml/`.
 
 ### Precedence rule
 
-The six `None`-able attributes (`use_persistence`, `interrupt_before_tool`,
-`main_agent_provider`, `main_agent_model`, `sub_agent_provider`,
-`sub_agent_model`) are resolved at start-up and again on `_refresh_settings()`:
+The `None`-able attributes (`use_persistence`, `interrupt_before_tool`, the
+two agent blocks and their flat shorthands) are resolved at start-up and again
+on `_refresh_settings()`:
 
 1. **Programmatic** — an explicit value on the harness class or instance wins.
 2. **Settings** — otherwise the value comes from `~/.kader/settings.json`.
+
+Agent blocks resolve **field by field**: a declared `thinking_effort` does not
+pin the model, and a declared flat `main_agent_provider` wins over the
+provider of a declared `main_agent` block (the block keeps its effort).
 
 Declared values are **never written back** to the settings file, so
 `/models` and `_refresh_settings()` only ever change settings-driven values.
 
 ```python
+from kader.harness import BaseHarness
+from kader.harness.settings import AgentModelSpec
+
+
 class PinnedHarness(BaseHarness):
-    main_agent_provider = "google"      # pin the planner in code
-    main_agent_model = "gemini-2.5-pro"
-    # sub_agent_* stay None → settings.json
+    # Pin the planner in code: provider, model and effort together
+    main_agent = AgentModelSpec(
+        provider="google", model="gemini-4-neon", thinking_effort="medium"
+    )
+    # sub_agent stays None → settings.json
 ```
 
 Pinning either agent's provider or model pins the whole agent: `/models` then
-offers only the settings-driven agents (and none when both are pinned).
+offers only the settings-driven agents (and none when both are pinned). When
+`/models` does switch a model, that agent's configured `thinking_effort` is
+preserved.
 
 ## Project directory
 
@@ -225,19 +237,30 @@ name: reviewer                      # defaults to the file stem
 use_persistence: false              # omitted keys fall back to settings.json
 interrupt_before_tool: true
 use_default_executor: true          # false = only your own sub-agents
-main_agent_provider: google         # programmatic override of settings.json
-main_agent_model: gemini-2.5-pro
 executor_names: [executor]          # optional (currently not used)
 memory_dir: ~/.kader/memory         # optional, ~ expanded
 valid_agent_ids: [reviewer]         # optional, defaults to name + name_planner
-sub_agent_provider: ollama          # optional
-sub_agent_model: glm-5:cloud        # optional
+
+# One block per agent: provider, model and thinking effort together
+main_agent:
+  provider: google
+  model: gemini-4-neon
+  thinking_effort: medium           # optional: none|minimal|low|medium|high|xhigh|max
+sub_agent:                          # optional
+  provider: ollama
+  model: glm-5:cloud
+  thinking_effort: low
 ```
 
 Every key is a programmatic override: the YAML wins over
 `~/.kader/settings.json` and is never written back there. Keys you leave out
 keep their settings value (and therefore stay changeable with `/models`, which
-skips YAML-pinned agents).
+skips YAML-pinned agents). A block may also declare only `thinking_effort` —
+the model then still comes from `settings.json`.
+
+The deprecated flat keys (`main_agent_provider`, `main_agent_model`,
+`sub_agent_provider`, `sub_agent_model`) are still accepted; a declared block
+wins over them.
 
 ```python
 from kader.harness import build_yaml_harness, run_yaml_harness

@@ -6,6 +6,8 @@ configured in one place.
 """
 
 from .settings import (
+    VALID_REASONING_EFFORTS,
+    AgentModelSpec,
     KaderSettings,
     ensure_settings_file,
     get_settings_path,
@@ -15,7 +17,9 @@ from .settings import (
 )
 
 __all__ = [
+    "AgentModelSpec",
     "KaderSettings",
+    "VALID_REASONING_EFFORTS",
     "get_settings_path",
     "load_settings",
     "save_settings",

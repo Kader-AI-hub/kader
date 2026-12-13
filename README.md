@@ -143,10 +143,8 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 
 ```json
 {
-  "main-agent-provider": "ollama",
-  "sub-agent-provider": "ollama",
-  "main-agent-model": "glm-5:cloud",
-  "sub-agent-model": "glm-5:cloud",
+  "main-agent": {"provider": "ollama", "model": "glm-5:cloud"},
+  "sub-agent": {"provider": "ollama", "model": "glm-5:cloud"},
   "auto-update": false,
   "callbacks": [],
   "tools": [],
@@ -158,16 +156,18 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 
 | Field                 | Description                                  | Default       |
 | --------------------- | -------------------------------------------- | ------------- |
-| `main-agent-provider` | LLM provider for the planner agent           | `ollama`      |
-| `sub-agent-provider`  | LLM provider for executor sub-agents         | `ollama`      |
-| `main-agent-model`    | Model name for the planner agent             | `glm-5:cloud` |
-| `sub-agent-model`     | Model name for executor sub-agents           | `glm-5:cloud` |
+| `main-agent`          | Planner block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
+| `sub-agent`           | Executor block: `provider`, `model`, `thinking-effort` | `ollama` / `glm-5:cloud` |
 | `auto-update`         | Automatically update Kader on startup        | `false`       |
 | `callbacks`           | List of user-level callbacks to enable       | `[]`          |
 | `tools`               | List of user-level custom tools to enable    | `[]`          |
 | `subagents`           | List of user-level subagents to enable       | `[]`          |
 | `use_persistence`     | Persist conversations to disk                | `false`       |
 | `interrupt_before_tool` | Pause for confirmation before running tools | `true`        |
+
+`thinking-effort` inside a block is optional (`none` · `minimal` · `low` ·
+`medium` · `high` · `xhigh` · `max`) and sets how hard that agent reasons;
+unsupported levels are clamped to the nearest one the model supports.
 
 Settings are managed by `kader.harness.settings` (`KaderSettings`), which every
 harness — terminal or custom — reads and writes.

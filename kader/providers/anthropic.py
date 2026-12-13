@@ -9,6 +9,7 @@ import os
 from typing import AsyncIterator, Iterator
 
 import anthropic as anthropic_sdk
+from loguru import logger
 
 # Import config to ensure ~/.kader/.env is loaded
 import kader.config  # noqa: F401
@@ -23,12 +24,64 @@ from .base import (
     ModelPricing,
     StreamChunk,
     Usage,
+    find_pricing,
+    resolve_effort,
 )
+from .model_catalog import get_spec
 
 # Pricing data for Anthropic Claude models (per 1M tokens, in USD)
-# Source: https://www.anthropic.com/pricing
+# Source: https://www.anthropic.com/pricing - verified 2026-12-12
+# Cache reads are billed at the cached rate, cache writes at 1.25x input
+# (5-minute retention; the 1-hour rate is 2x input).
 ANTHROPIC_PRICING: dict[str, ModelPricing] = {
-    # Claude 4 series
+    # Current generation (adaptive thinking: reasoning bills as output)
+    "claude-fable-5-2": ModelPricing(
+        input_cost_per_million=8.0,
+        output_cost_per_million=40.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=10.0,
+    ),
+    "claude-opus-5-5": ModelPricing(
+        input_cost_per_million=4.0,
+        output_cost_per_million=20.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=5.0,
+    ),
+    "claude-sonnet-5-5": ModelPricing(
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=2.50,
+    ),
+    # Haiku 5.5 steps up 5x for prompts above 100K tokens
+    "claude-haiku-5-5": ModelPricing(
+        input_cost_per_million=0.10,
+        output_cost_per_million=0.50,
+        cached_input_cost_per_million=0.01,
+        cache_write_cost_per_million=0.125,
+        long_context_threshold_tokens=100_000,
+        long_context_input_cost_per_million=0.50,
+        long_context_output_cost_per_million=2.50,
+    ),
+    "claude-opus-5": ModelPricing(
+        input_cost_per_million=5.0,
+        output_cost_per_million=25.0,
+        cached_input_cost_per_million=0.50,
+        cache_write_cost_per_million=6.25,
+    ),
+    "claude-sonnet-5": ModelPricing(
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
+        cached_input_cost_per_million=0.20,
+        cache_write_cost_per_million=2.50,
+    ),
+    "claude-haiku-4-5": ModelPricing(
+        input_cost_per_million=1.0,
+        output_cost_per_million=5.0,
+        cached_input_cost_per_million=0.10,
+        cache_write_cost_per_million=1.25,
+    ),
+    # Claude 4 generation
     "claude-opus-4-5": ModelPricing(
         input_cost_per_million=15.0,
         output_cost_per_million=75.0,
@@ -83,6 +136,11 @@ ANTHROPIC_PRICING: dict[str, ModelPricing] = {
         cached_input_cost_per_million=0.03,
     ),
 }
+
+# Anthropic reports cache reads (cache_read_input_tokens) separately from
+# input_tokens, unlike OpenAI where cached tokens are part of the prompt total.
+for _anthropic_pricing in ANTHROPIC_PRICING.values():
+    _anthropic_pricing.cached_tokens_included_in_prompt = False
 
 # Official Anthropic API base URL
 # Hardcoded to prevent the SDK from reading ANTHROPIC_BASE_URL from the
@@ -263,16 +321,70 @@ class AnthropicProvider(BaseLLMProvider):
             else:
                 params["tool_choice"] = config.tool_choice
 
+        self._apply_thinking_params(params, config)
+
         return params
+
+    def _apply_thinking_params(self, params: dict, config: ModelConfig) -> None:
+        """Add thinking/effort parameters to an Anthropic request in place.
+
+        Adaptive-generation models (4.6/4.7 and the 5.x lines) take
+        ``thinking: {type: "adaptive"}`` plus ``output_config.effort``;
+        ``budget_tokens`` is deprecated there and ``type: "disabled"`` returns
+        a 400, so a requested budget is ignored with a warning instead.
+
+        Older models keep the legacy ``thinking: {type: "enabled",
+        budget_tokens: N}`` path and simply do not receive effort.
+
+        Args:
+            params: Request parameters being built (mutated in place)
+            config: The merged request configuration
+        """
+        spec = get_spec("anthropic", self._model)
+        adaptive = bool(spec and spec.reasoning and spec.effort_levels)
+
+        if adaptive:
+            effort = resolve_effort(
+                config.reasoning_effort,
+                supported=spec.effort_levels,
+                default=spec.default_effort,
+                context=f"anthropic:{self._model}",
+            )
+            params["thinking"] = {"type": "adaptive"}
+            if effort is not None:
+                params["output_config"] = {"effort": effort}
+            if config.thinking_budget is not None:
+                logger.warning(
+                    f"thinking_budget is not supported by {self._model} "
+                    "(adaptive thinking); ignoring it"
+                )
+            return
+
+        # Legacy / unknown model: budget path only
+        if config.thinking_budget is not None:
+            params["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": config.thinking_budget,
+            }
+        elif config.reasoning_effort:
+            logger.warning(
+                f"reasoning_effort is not supported by {self._model}; ignoring it"
+            )
 
     def _parse_response(self, response) -> LLMResponse:
         """Parse Anthropic Message response to LLMResponse."""
         content = ""
         tool_calls = None
+        thinking_parts: list[str] = []
 
         for block in response.content:
             if block.type == "text":
                 content += block.text
+            elif block.type == "thinking":
+                # Adaptive/extended thinking trace surfaced to the caller
+                thinking_text = getattr(block, "thinking", None)
+                if thinking_text:
+                    thinking_parts.append(thinking_text)
             elif block.type == "tool_use":
                 if tool_calls is None:
                     tool_calls = []
@@ -294,6 +406,9 @@ class AnthropicProvider(BaseLLMProvider):
             prompt_tokens=getattr(response.usage, "input_tokens", 0) or 0,
             completion_tokens=getattr(response.usage, "output_tokens", 0) or 0,
             cached_tokens=getattr(response.usage, "cache_read_input_tokens", 0) or 0,
+            cache_write_tokens=(
+                getattr(response.usage, "cache_creation_input_tokens", 0) or 0
+            ),
         )
 
         # Determine finish reason
@@ -318,6 +433,7 @@ class AnthropicProvider(BaseLLMProvider):
             cost=cost,
             tool_calls=tool_calls,
             raw_response=response,
+            reasoning_content="".join(thinking_parts) or None,
             id=getattr(response, "id", None),
         )
 
@@ -326,6 +442,7 @@ class AnthropicProvider(BaseLLMProvider):
         event,
         accumulated_content: str,
         accumulated_tool_calls: list[dict],
+        accumulated_reasoning: str = "",
     ) -> StreamChunk | None:
         """
         Parse a streaming event to StreamChunk.
@@ -336,6 +453,7 @@ class AnthropicProvider(BaseLLMProvider):
         tool_calls = None
         finish_reason = None
         usage = None
+        reasoning_delta = ""
 
         event_type = getattr(event, "type", None)
 
@@ -345,6 +463,8 @@ class AnthropicProvider(BaseLLMProvider):
                 delta_type = getattr(delta_obj, "type", None)
                 if delta_type == "text_delta":
                     delta = getattr(delta_obj, "text", "")
+                elif delta_type == "thinking_delta":
+                    reasoning_delta = getattr(delta_obj, "thinking", "") or ""
                 elif delta_type == "input_json_delta":
                     # Accumulate tool call input JSON - handled at message_stop
                     pass
@@ -375,12 +495,19 @@ class AnthropicProvider(BaseLLMProvider):
         if accumulated_tool_calls:
             tool_calls = accumulated_tool_calls
 
+        reasoning_content = (
+            accumulated_reasoning + reasoning_delta
+            if (accumulated_reasoning or reasoning_delta)
+            else None
+        )
+
         return StreamChunk(
             content=accumulated_content + delta,
             delta=delta,
             finish_reason=finish_reason,  # type: ignore[arg-type]
             usage=usage,
             tool_calls=tool_calls if tool_calls else None,
+            reasoning_content=reasoning_content,
         )
 
     # -------------------------------------------------------------------------
@@ -437,6 +564,7 @@ class AnthropicProvider(BaseLLMProvider):
 
         accumulated_content = ""
         accumulated_tool_calls: list[dict] = []
+        accumulated_reasoning = ""
         current_tool_call: dict | None = None
         current_tool_input_json = ""
 
@@ -483,12 +611,17 @@ class AnthropicProvider(BaseLLMProvider):
                         current_tool_input_json = ""
 
                 chunk = self._parse_stream_chunk(
-                    event, accumulated_content, accumulated_tool_calls
+                    event,
+                    accumulated_content,
+                    accumulated_tool_calls,
+                    accumulated_reasoning,
                 )
                 if chunk is None:
                     continue
 
                 accumulated_content = chunk.content
+                if chunk.reasoning_content:
+                    accumulated_reasoning = chunk.reasoning_content
                 yield chunk
 
                 # Update tracking on final chunk
@@ -499,6 +632,7 @@ class AnthropicProvider(BaseLLMProvider):
                         usage=chunk.usage,
                         finish_reason=chunk.finish_reason,
                         cost=self.estimate_cost(chunk.usage),
+                        reasoning_content=accumulated_reasoning or None,
                     )
                     self._update_tracking(final_response)
 
@@ -556,6 +690,7 @@ class AnthropicProvider(BaseLLMProvider):
 
         accumulated_content = ""
         accumulated_tool_calls: list[dict] = []
+        accumulated_reasoning = ""
         current_tool_call: dict | None = None
         current_tool_input_json = ""
 
@@ -602,12 +737,17 @@ class AnthropicProvider(BaseLLMProvider):
                         current_tool_input_json = ""
 
                 chunk = self._parse_stream_chunk(
-                    event, accumulated_content, accumulated_tool_calls
+                    event,
+                    accumulated_content,
+                    accumulated_tool_calls,
+                    accumulated_reasoning,
                 )
                 if chunk is None:
                     continue
 
                 accumulated_content = chunk.content
+                if chunk.reasoning_content:
+                    accumulated_reasoning = chunk.reasoning_content
                 yield chunk
 
                 # Update tracking on final chunk
@@ -618,6 +758,7 @@ class AnthropicProvider(BaseLLMProvider):
                         usage=chunk.usage,
                         finish_reason=chunk.finish_reason,
                         cost=self.estimate_cost(chunk.usage),
+                        reasoning_content=accumulated_reasoning or None,
                     )
                     self._update_tracking(final_response)
 
@@ -680,16 +821,7 @@ class AnthropicProvider(BaseLLMProvider):
         Returns:
             CostInfo with cost breakdown
         """
-        pricing = ANTHROPIC_PRICING.get(self._model)
-
-        if not pricing:
-            # Try prefix matching (e.g., "claude-3-5-sonnet" prefix)
-            for model_key, model_pricing in ANTHROPIC_PRICING.items():
-                if self._model.startswith(model_key) or model_key.startswith(
-                    self._model
-                ):
-                    pricing = model_pricing
-                    break
+        pricing = find_pricing(ANTHROPIC_PRICING, self._model)
 
         if not pricing:
             # Default to Claude 3.5 Sonnet pricing if unknown model
@@ -709,22 +841,42 @@ class AnthropicProvider(BaseLLMProvider):
 
     def get_model_info(self) -> ModelInfo | None:
         """Get information about the current model."""
+        spec = get_spec("anthropic", self._model)
         try:
             model_info = self._client.models.retrieve(self._model)
+            capabilities: dict = {
+                "display_name": getattr(model_info, "display_name", None),
+                "created_at": getattr(model_info, "created_at", None),
+                "type": getattr(model_info, "type", None),
+            }
+            if spec:
+                capabilities.update(
+                    {
+                        "source": spec.source,
+                        "verified": spec.verified,
+                        "notes": spec.notes,
+                    }
+                )
             return ModelInfo(
                 name=self._model,
                 provider="anthropic",
-                context_window=200000,  # Claude models support up to 200K context
-                pricing=ANTHROPIC_PRICING.get(self._model),
+                context_window=(
+                    spec.context_window if spec and spec.context_window else 200000
+                ),
+                max_output_tokens=spec.max_output_tokens if spec else None,
+                pricing=find_pricing(ANTHROPIC_PRICING, self._model),
                 supports_tools=True,
                 supports_streaming=True,
                 supports_json_mode=False,  # Anthropic uses tool_use for structured output
                 supports_vision=True,
-                capabilities={
-                    "display_name": getattr(model_info, "display_name", None),
-                    "created_at": getattr(model_info, "created_at", None),
-                    "type": getattr(model_info, "type", None),
-                },
+                supports_reasoning=spec.reasoning if spec else False,
+                reasoning_effort_levels=(
+                    list(spec.effort_levels) if spec and spec.effort_levels else None
+                ),
+                default_reasoning_effort=spec.default_effort if spec else None,
+                thinking_always_on=spec.thinking_always_on if spec else False,
+                agentic=spec.agentic if spec else False,
+                capabilities=capabilities,
             )
         except Exception:
             return None

@@ -18,7 +18,7 @@ import re
 import sys
 from typing import Any, Sequence
 
-from kader.harness import BaseHarness
+from kader.harness import AgentModelSpec, BaseHarness
 
 _MARKUP = re.compile(r"\[/?[a-zA-Z0-9_.#\s]+\]")
 
@@ -139,11 +139,10 @@ class HeadlessHarness(BaseHarness):
     # override default Kader harness Settings
     use_persistence = False
     interrupt_before_tool = True
-    # change planner/executor models
-    main_agent_provider = "opencode_go"
-    main_agent_model = "gpt-6-luna"
-    sub_agent_provider = "opencode_go"
-    sub_agent_model = "gpt-6-luna"
+    # change planner/executor models: one block per agent (provider, model
+    # and optional thinking effort)
+    main_agent = AgentModelSpec(provider="opencode_go", model="gpt-6-luna")
+    sub_agent = AgentModelSpec(provider="opencode_go", model="gpt-6-luna")
     # This harness never writes to the shared sessions metadata lock file.
     valid_agent_ids: set[str] = set()
 

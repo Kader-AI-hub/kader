@@ -9,13 +9,14 @@ from kader.providers.base import (
     Usage,
 )
 from kader.providers.openai_compatible import (
+    BUNDLE_PROVIDERS,
     DEEPSEEK_V4_MODELS,
     GROQ_PRICING,
     MOONSHOT_PRICING,
     OPENAI_PRICING,
-    OPENCODE_GO_PRICING,
     OPENCODE_PRICING,
     OPENROUTER_PRICING,
+    PROVIDER_PRICING,
     ZAI_PRICING,
     OpenAICompatibleProvider,
     OpenAIProviderConfig,
@@ -641,20 +642,24 @@ class TestPricingData:
         assert "kimi-k2.5" in OPENCODE_PRICING
         assert "glm-4.7" in OPENCODE_PRICING
 
-    def test_opencode_go_pricing_exists(self):
-        """Test that OpenCode Go pricing data exists for known models."""
-        assert "glm-5" in OPENCODE_GO_PRICING
-        assert "glm-5.1" in OPENCODE_GO_PRICING
-        assert "kimi-k2.5" in OPENCODE_GO_PRICING
-        assert "kimi-k2.6" in OPENCODE_GO_PRICING
-        assert "mimo-v2.5" in OPENCODE_GO_PRICING
-        assert "mimo-v2.5-pro" in OPENCODE_GO_PRICING
-        assert "minimax-m2.5" in OPENCODE_GO_PRICING
-        assert "minimax-m2.7" in OPENCODE_GO_PRICING
-        assert "qwen3.5-plus" in OPENCODE_GO_PRICING
-        assert "qwen3.6-plus" in OPENCODE_GO_PRICING
-        assert "deepseek-v4-pro" in OPENCODE_GO_PRICING
-        assert "deepseek-v4-flash" in OPENCODE_GO_PRICING
+    def test_opencode_go_is_a_bundle_without_rate_card(self):
+        """OpenCode Go is a subscription bundle: no per-token pricing table."""
+        assert "opencode_go" not in PROVIDER_PRICING
+        assert "opencode_go" in BUNDLE_PROVIDERS
+
+        provider = OpenAICompatibleProvider(
+            model="glm-5.1",
+            provider_config=OpenAIProviderConfig(
+                api_key="test",
+                base_url="https://opencode.ai/zen/go/v1",
+            ),
+        )
+        # Zero cost, and no fall-through to Z.ai's rate card for the same id
+        cost = provider.estimate_cost(
+            Usage(prompt_tokens=1_000_000, completion_tokens=1_000_000)
+        )
+        assert cost.total_cost == 0.0
+        assert provider.get_model_info().pricing is None
 
     def test_groq_pricing_exists(self):
         """Test that Groq pricing data exists for known models."""
@@ -674,90 +679,126 @@ class TestPricingData:
             assert pricing.output_cost_per_million >= 0
 
 
-class TestDeepSeekV4ThinkingMode:
-    """Test cases for DeepSeek V4 thinking mode support."""
+class TestReasoningEffortParams:
+    """Test cases for catalog-driven reasoning effort parameters."""
 
-    def test_is_deepseek_v4_model_pro(self):
-        """Test _is_deepseek_v4_model returns True for deepseek-v4-pro."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v4-pro",
+    @staticmethod
+    def _provider(model: str) -> OpenAICompatibleProvider:
+        return OpenAICompatibleProvider(
+            model=model,
             provider_config=OpenAIProviderConfig(api_key="test-key"),
         )
-        assert provider._is_deepseek_v4_model() is True
 
-    def test_is_deepseek_v4_model_flash(self):
-        """Test _is_deepseek_v4_model returns True for deepseek-v4-flash."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v4-flash",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        assert provider._is_deepseek_v4_model() is True
+    # -- DeepSeek V4: thinking enabled explicitly, effort defaults to high --
 
-    def test_is_deepseek_v4_model_case_insensitive(self):
-        """Test _is_deepseek_v4_model is case insensitive."""
-        provider = OpenAICompatibleProvider(
-            model="DEEPSEEK-V4-PRO",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        assert provider._is_deepseek_v4_model() is True
-
-    def test_is_not_deepseek_v4_model(self):
-        """Test _is_deepseek_v4_model returns False for non-DeepSeek models."""
-        provider = OpenAICompatibleProvider(
-            model="gpt-4o",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        assert provider._is_deepseek_v4_model() is False
-
-    def test_is_not_deepseek_v3_model(self):
-        """Test _is_deepseek_v4_model returns False for DeepSeek V3."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v3",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        assert provider._is_deepseek_v4_model() is False
-
-    def test_get_thinking_kwargs_deepseek_default(self):
-        """Test _get_thinking_kwargs returns correct params for DeepSeek V4."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v4-pro",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        config = ModelConfig()
-        kwargs = provider._get_thinking_kwargs(config)
+    def test_deepseek_default(self):
+        """DeepSeek V4 enables thinking and defaults to high effort."""
+        provider = self._provider("deepseek-v4-pro")
+        kwargs = provider._build_reasoning_kwargs(ModelConfig())
         assert kwargs["reasoning_effort"] == "high"
         assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
 
-    def test_get_thinking_kwargs_custom_effort(self):
-        """Test _get_thinking_kwargs uses custom reasoning_effort from config."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v4-pro",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        config = ModelConfig(reasoning_effort="low")
-        kwargs = provider._get_thinking_kwargs(config)
+    def test_deepseek_custom_effort(self):
+        """A requested effort is passed through for DeepSeek V4."""
+        provider = self._provider("deepseek-v4-pro")
+        kwargs = provider._build_reasoning_kwargs(ModelConfig(reasoning_effort="low"))
         assert kwargs["reasoning_effort"] == "low"
         assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
 
-    def test_get_thinking_kwargs_defaults_to_high_for_none(self):
-        """Test _get_thinking_kwargs defaults to 'high' when reasoning_effort is None."""
-        provider = OpenAICompatibleProvider(
-            model="deepseek-v4-flash",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
-        )
-        config = ModelConfig(reasoning_effort=None)
-        kwargs = provider._get_thinking_kwargs(config)
+    def test_deepseek_default_when_unset(self):
+        """Unset effort still resolves to the model default (high)."""
+        provider = self._provider("deepseek-v4-flash")
+        kwargs = provider._build_reasoning_kwargs(ModelConfig(reasoning_effort=None))
         assert kwargs["reasoning_effort"] == "high"
 
-    def test_get_thinking_kwargs_non_deepseek(self):
-        """Test _get_thinking_kwargs returns empty dict for non-DeepSeek models."""
-        provider = OpenAICompatibleProvider(
-            model="glm-5.1",
-            provider_config=OpenAIProviderConfig(api_key="test-key"),
+    # -- OpenAI reasoning models ------------------------------------------
+
+    def test_non_reasoning_model_sends_nothing(self):
+        """Models outside the catalog (gpt-4o) send no reasoning params."""
+        provider = self._provider("gpt-4o")
+        config = ModelConfig(reasoning_effort="high")
+        assert provider._build_reasoning_kwargs(config) == {}
+
+    def test_openai_reasoning_model_unset_sends_nothing(self):
+        """No effort requested -> the server default applies, nothing sent."""
+        provider = self._provider("gpt-6.3-astra")
+        assert provider._build_reasoning_kwargs(ModelConfig()) == {}
+
+    def test_openai_reasoning_model_with_effort(self):
+        """A supported effort level is sent as reasoning_effort."""
+        provider = self._provider("gpt-6.3-astra")
+        config = ModelConfig(reasoning_effort="xhigh")
+        assert provider._build_reasoning_kwargs(config) == {"reasoning_effort": "xhigh"}
+
+    def test_effort_clamped_to_supported_level(self):
+        """'minimal' is not on the OpenAI ladder, so it clamps to 'low'."""
+        provider = self._provider("gpt-6.3-astra")
+        config = ModelConfig(reasoning_effort="minimal")
+        kwargs = provider._build_reasoning_kwargs(config)
+        assert kwargs["reasoning_effort"] == "low"
+
+    # -- Z.ai (GLM) --------------------------------------------------------
+
+    def test_zai_glm_always_on_sends_default_effort(self):
+        """GLM-5.3 thinking cannot be disabled: always send effort + enable."""
+        provider = self._provider("glm-5.3")
+        kwargs = provider._build_reasoning_kwargs(ModelConfig())
+        assert kwargs["reasoning_effort"] == "max"
+        assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+
+    def test_zai_glm_effort_clamped_to_three_levels(self):
+        """GLM-5.3 accepts low/high/max only -> 'medium' clamps to 'low'."""
+        provider = self._provider("glm-5.3")
+        config = ModelConfig(reasoning_effort="medium")
+        kwargs = provider._build_reasoning_kwargs(config)
+        assert kwargs["reasoning_effort"] == "low"
+
+    def test_zai_legacy_model_without_request_sends_nothing(self):
+        """GLM-5.1 thinking is switchable: no request means no parameters."""
+        provider = self._provider("glm-5.1")
+        assert provider._build_reasoning_kwargs(ModelConfig()) == {}
+
+    # -- OpenRouter / unknown models ---------------------------------------
+
+    def test_openrouter_uses_reasoning_parameter(self):
+        """OpenRouter normalises effort through the `reasoning` parameter."""
+        provider = self._provider("openai/gpt-6.3-astra")
+        config = ModelConfig(reasoning_effort="high")
+        kwargs = provider._build_reasoning_kwargs(config)
+        assert kwargs == {"extra_body": {"reasoning": {"effort": "high"}}}
+
+    def test_unknown_model_sends_nothing(self):
+        """A model Kader has no data for never receives reasoning params."""
+        provider = self._provider("some-future-model")
+        config = ModelConfig(reasoning_effort="high")
+        assert provider._build_reasoning_kwargs(config) == {}
+
+    # -- Merging into request params ---------------------------------------
+
+    def test_params_include_reasoning_effort(self):
+        """_convert_config_to_params carries the resolved effort."""
+        provider = self._provider("gpt-6.3-astra")
+        config = ModelConfig(reasoning_effort="high")
+        params = provider._convert_config_to_params(config)
+        assert params["reasoning_effort"] == "high"
+
+    def test_explicit_extra_wins_over_derived_reasoning(self):
+        """config.extra is an escape hatch and takes precedence."""
+        provider = self._provider("deepseek-v4-pro")
+        config = ModelConfig(
+            reasoning_effort="low",
+            extra={"reasoning_effort": "high"},
         )
-        config = ModelConfig()
-        kwargs = provider._get_thinking_kwargs(config)
-        assert kwargs == {}
+        params = provider._convert_config_to_params(config)
+        assert params["reasoning_effort"] == "high"
+
+    def test_extra_body_is_merged_not_replaced(self):
+        """A user-supplied extra_body merges with the thinking block."""
+        provider = self._provider("deepseek-v4-pro")
+        config = ModelConfig(extra={"extra_body": {"thinking": {"type": "disabled"}}})
+        params = provider._convert_config_to_params(config)
+        assert params["extra_body"]["thinking"] == {"type": "disabled"}
+        assert params["reasoning_effort"] == "high"
 
     def test_convert_messages_with_reasoning_content(self):
         """Test _convert_messages includes reasoning_content when present."""
