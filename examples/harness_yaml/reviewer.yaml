@@ -50,10 +50,11 @@ use_default_executor: false
 main_agent:
   provider: opencode_go
   model: glm-5.3-flash
-  thinking_effort: medium
+  thinking_effort: high
 sub_agent:
   provider: opencode_go
   model: gpt-6-luna
+  thinking_effort: high
 
 # never write to the shared sessions metadata lock file
 valid_agent_ids: []
