@@ -17,8 +17,9 @@ Kader can be configured through environment variables, YAML files, and the `.kad
 | `OPENROUTER_API_KEY` | OpenRouter key | For OpenRouter Provider |
 | `OPENCODE_API_KEY` | OpenCode API key | For OpenCode Provider |
 | `GROQ_API_KEY` | Groq API key | For Groq Provider |
+| `TAVILY_API_KEY` | Tavily API key (get from https://app.tavily.com). Switches the `web_search` / `web_fetch` tools to Tavily instead of Ollama | No — the tools use Ollama when it is unset |
 
-API keys can be set interactively using the `/connect` command in the CLI, or manually by editing `~/.kader/.env`.
+API keys can be set interactively using the `/connect` command in the CLI, or manually by editing `~/.kader/.env`. `TAVILY_API_KEY` is not a model provider, so it is not offered by `/connect` — set it in `~/.kader/.env` (an empty value counts as unset).
 
 ## .kader Directory
 

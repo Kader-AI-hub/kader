@@ -1,10 +1,20 @@
 """
 Web Tools for Agentic Operations.
 
-Provides web search and fetch capabilities using Ollama's native API.
+Provides web search and fetch capabilities through one of two backends,
+chosen at call time from the environment:
+
+- **Tavily** — used when ``TAVILY_API_KEY`` is set. An empty value (the
+  shape ``~/.kader/.env`` writes for a key nobody filled in) counts as
+  unset, so Tavily is opt-in.
+- **Ollama** — the default, used when no Tavily key is configured.
+
+Both backends answer with the same shapes, so the agent-facing contract of
+``web_search`` and ``web_fetch`` never depends on which one is in use.
 """
 
 import json
+import os
 from typing import Any
 
 from .base import (
@@ -18,10 +28,31 @@ try:
 except ImportError:
     ollama = None
 
+try:
+    from tavily import TavilyClient
+except ImportError:
+    TavilyClient = None
+
+
+def _tavily_api_key() -> str | None:
+    """Return the Tavily API key from the environment, or ``None``.
+
+    The key is read on every call so a key saved mid-session takes effect
+    immediately. An empty or whitespace-only value counts as unset: the
+    default ``~/.kader/.env`` template writes ``TAVILY_API_KEY=''``, and
+    ``kader.config`` strips the quotes, so a never-filled key must not
+    switch the tools over to Tavily.
+
+    Returns:
+        The key, or ``None`` when Tavily is not configured.
+    """
+    return (os.environ.get("TAVILY_API_KEY") or "").strip() or None
+
 
 class WebSearchTool(BaseTool[list[dict[str, Any]]]):
     """
-    Tool to search the web using Ollama's search capability.
+    Tool to search the web using Tavily (when ``TAVILY_API_KEY`` is set)
+    or Ollama's search capability otherwise.
     """
 
     def __init__(self) -> None:
@@ -51,6 +82,59 @@ class WebSearchTool(BaseTool[list[dict[str, Any]]]):
             category=ToolCategory.WEB,
         )
 
+    def _search_tavily(
+        self, query: str, limit: int, api_key: str
+    ) -> list[dict[str, Any]]:
+        """Run a search through the Tavily Search API.
+
+        Args:
+            query: Search query.
+            limit: Maximum number of results to ask for.
+            api_key: The Tavily API key.
+
+        Returns:
+            One dict per result holding exactly ``title``, ``url`` and
+            ``content`` — the same shape the Ollama backend returns, so
+            nothing downstream has to care which backend answered.
+        """
+        if TavilyClient is None:
+            raise ImportError(
+                "tavily-python is required for the Tavily web backend. "
+                "Install it with: uv add tavily-python"
+            )
+
+        try:
+            client = TavilyClient(api_key=api_key)
+            response = client.search(
+                query=query,
+                # Tavily accepts 0-20; the tool schema caps this at 10.
+                max_results=max(1, min(int(limit), 20)),
+                # "basic" costs one credit per call, "advanced" costs two.
+                search_depth="basic",
+                topic="general",
+            )
+        except Exception as e:
+            # Fails loudly: a bad or out-of-credit key must be visible, not
+            # quietly answered by a different backend.
+            raise RuntimeError(f"Web search failed (tavily): {e}") from e
+
+        results = response.get("results") if isinstance(response, dict) else []
+        if not isinstance(results, list):
+            results = []
+
+        # Only strings are mapped, so the results are serializable by
+        # construction and the raw Tavily extras (score, favicon, images,
+        # raw_content) stay out of the agent's context window.
+        return [
+            {
+                "title": item.get("title", "") or "",
+                "url": item.get("url", "") or "",
+                "content": item.get("content", "") or "",
+            }
+            for item in results[:limit]
+            if isinstance(item, dict)
+        ]
+
     def execute(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         """
         Execute web search.
@@ -60,7 +144,12 @@ class WebSearchTool(BaseTool[list[dict[str, Any]]]):
             limit: Number of results (default 5)
 
         Returns:
+            List of result dicts with title, url and content.
         """
+        api_key = _tavily_api_key()
+        if api_key:
+            return self._search_tavily(query, limit, api_key)
+
         if ollama is None:
             raise ImportError(
                 "ollama is required for web tools. Install it with: uv add ollama"
@@ -163,7 +252,8 @@ class WebSearchTool(BaseTool[list[dict[str, Any]]]):
 
 class WebFetchTool(BaseTool[str]):
     """
-    Tool to fetch and extract text content from a web page.
+    Tool to fetch and extract text content from a web page, using Tavily
+    when ``TAVILY_API_KEY`` is set and Ollama otherwise.
     """
 
     def __init__(self) -> None:
@@ -184,6 +274,45 @@ class WebFetchTool(BaseTool[str]):
             category=ToolCategory.WEB,
         )
 
+    def _fetch_tavily(self, url: str, api_key: str) -> str:
+        """Fetch a page through the Tavily Extract API.
+
+        Args:
+            url: URL of the page to fetch.
+            api_key: The Tavily API key.
+
+        Returns:
+            The extracted page content.
+
+        Raises:
+            ImportError: If the Tavily SDK is unavailable.
+            RuntimeError: If Tavily could not extract the page. Tavily's own
+                reason is carried in the message so a blocked or unreachable
+                URL is diagnosable rather than looking like an empty answer.
+        """
+        if TavilyClient is None:
+            raise ImportError(
+                "tavily-python is required for the Tavily web backend. "
+                "Install it with: uv add tavily-python"
+            )
+
+        try:
+            client = TavilyClient(api_key=api_key)
+            response = client.extract(urls=[url])
+        except Exception as e:
+            raise RuntimeError(f"Web fetch failed (tavily): {e}") from e
+
+        results = response.get("results") if isinstance(response, dict) else []
+        if isinstance(results, list) and results and isinstance(results[0], dict):
+            content = results[0].get("raw_content") or ""
+            return content if isinstance(content, str) else str(content)
+
+        failed = response.get("failed_results") if isinstance(response, dict) else []
+        reason = "no content was returned"
+        if isinstance(failed, list) and failed and isinstance(failed[0], dict):
+            reason = failed[0].get("error") or reason
+        raise RuntimeError(f"Web fetch failed (tavily): {url} — {reason}")
+
     def execute(self, url: str) -> str:
         """
         Fetch web page content.
@@ -194,6 +323,10 @@ class WebFetchTool(BaseTool[str]):
         Returns:
             Extracted text content
         """
+        api_key = _tavily_api_key()
+        if api_key:
+            return self._fetch_tavily(url, api_key)
+
         if ollama is None:
             raise ImportError(
                 "ollama is required for web tools. Install it with: uv add ollama"

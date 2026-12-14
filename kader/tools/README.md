@@ -24,6 +24,13 @@ Kader Tools provides a versatile, provider-agnostic framework for creating and m
 - **WebSearchTool**: Search the web for information with configurable result limit
 - **WebFetchTool**: Fetch and extract text content from a web page
 
+Both tools pick their backend on every call: **Tavily** when
+`TAVILY_API_KEY` is set in `~/.kader/.env` (an empty value counts as unset),
+**Ollama** otherwise. Both return the same shapes — search results are
+`{title, url, content}` dicts, fetch returns a string — so the choice is
+invisible to the agent. A Tavily failure raises `RuntimeError` naming the
+backend rather than falling back.
+
 ### Command Execution Tool
 
 - **CommandExecutorTool**: Execute command line operations with OS-appropriate validation

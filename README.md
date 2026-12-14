@@ -126,6 +126,7 @@ The application automatically loads environment variables from `~/.kader/.env`:
 - `OLLAMA_API_KEY`: API key for Ollama Cloud (for cloud models at ollama.com). Get your key from https://ollama.com/settings
 - `GOOGLE_API_KEY`: API key for Google Gemini (required for Google Provider).
 - `ANTHROPIC_API_KEY`: API key for Anthropic Claude (required for Anthropic Provider).
+- `TAVILY_API_KEY`: Tavily API key (https://app.tavily.com). Switches the `web_search` / `web_fetch` tools from Ollama to Tavily.
 - Additional variables can be added to the `.env` file and will be automatically loaded.
 
 ### Memory and Sessions

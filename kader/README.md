@@ -1382,6 +1382,7 @@ kader run --yaml harness_yaml/reviewer.yaml "review this repo"
 | `MOONSHOT_API_KEY` | Moonshot AI key |
 | `GROQ_API_KEY` | Groq API key |
 | `OPENROUTER_API_KEY` | OpenRouter key |
+| `TAVILY_API_KEY` | Tavily API key — switches the `web_search`/`web_fetch` tools to Tavily; unset means Ollama |
 
 ### YAML Agent Configuration
 
