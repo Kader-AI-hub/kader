@@ -127,6 +127,11 @@ def ensure_env_file(kader_dir):
 # Ollama API Key (for local Ollama models)
 OLLAMA_API_KEY=''
 
+# Tavily API Key (switches the web_search / web_fetch tools to Tavily)
+# Left empty the tools use Ollama instead.
+# Get your API key from: https://app.tavily.com
+TAVILY_API_KEY=''
+
 # Google Gemini API Key (for Google Gemini models)
 # Get your API key from: https://aistudio.google.com/apikey
 GEMINI_API_KEY=''

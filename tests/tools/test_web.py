@@ -1,12 +1,32 @@
 """
 Unit tests for the web tools functionality.
+
+The tools pick their backend from the environment on every call, so the
+Ollama tests below first make sure no real ``TAVILY_API_KEY`` can leak in
+from the developer's shell or from CI.
 """
 
 from unittest.mock import Mock, patch
 
 import pytest
 
-from kader.tools.web import WebFetchTool, WebSearchTool, get_web_tools
+from kader.tools.web import (
+    WebFetchTool,
+    WebSearchTool,
+    _tavily_api_key,
+    get_web_tools,
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_tavily_key(monkeypatch):
+    """Remove any TAVILY_API_KEY inherited from the environment.
+
+    Without this a developer or CI runner exporting the key would silently
+    route every Ollama-path assertion through Tavily instead. Tests that
+    want the Tavily backend set the key themselves.
+    """
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
 
 
 class TestWebSearchTool:
@@ -253,3 +273,218 @@ class TestGetWebTools:
 
         assert isinstance(search_tool, WebSearchTool)
         assert isinstance(fetch_tool, WebFetchTool)
+
+
+# ── Backend selection ─────────────────────────────────────────────────
+
+
+class TestTavilyKeyResolution:
+    """Tests for how the backend key is read from the environment."""
+
+    def test_missing_key_means_no_tavily(self):
+        assert _tavily_api_key() is None
+
+    def test_empty_key_counts_as_unset(self, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "")
+
+        assert _tavily_api_key() is None
+
+    def test_blank_key_counts_as_unset(self, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "   ")
+
+        assert _tavily_api_key() is None
+
+    def test_key_is_stripped(self, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "  tvly-test-key  ")
+
+        assert _tavily_api_key() == "tvly-test-key"
+
+
+# ── Tavily backend ────────────────────────────────────────────────────
+
+
+class TestWebSearchTavily:
+    """Tests for the Tavily search backend."""
+
+    @staticmethod
+    def _response(count: int = 3) -> dict:
+        """A Tavily-shaped search response, extras included on purpose."""
+        return {
+            "query": "test query",
+            "results": [
+                {
+                    "title": f"Result {i}",
+                    "url": f"https://example{i}.com",
+                    "content": f"Content {i}",
+                    # These must never reach the agent's context window.
+                    "score": 0.9 - i * 0.1,
+                    "favicon": "https://example.com/favicon.ico",
+                    "raw_content": "<html>full page</html>",
+                }
+                for i in range(count)
+            ],
+            "response_time": 0.42,
+        }
+
+    @patch("kader.tools.web.ollama")
+    @patch("kader.tools.web.TavilyClient")
+    def test_key_selects_tavily_and_skips_ollama(
+        self, mock_tavily, mock_ollama, monkeypatch
+    ):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.return_value = self._response()
+
+        result = WebSearchTool().execute("test query")
+
+        assert len(result) == 3
+        mock_tavily.assert_called_once_with(api_key="tvly-test-key")
+        mock_tavily.return_value.search.assert_called_once_with(
+            query="test query",
+            max_results=5,
+            search_depth="basic",
+            topic="general",
+        )
+        mock_ollama.web_search.assert_not_called()
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_results_keep_only_the_ollama_shape(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.return_value = self._response(1)
+
+        result = WebSearchTool().execute("test query")
+
+        assert result == [
+            {
+                "title": "Result 0",
+                "url": "https://example0.com",
+                "content": "Content 0",
+            }
+        ]
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_limit_truncates_results(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.return_value = self._response(10)
+
+        result = WebSearchTool().execute("test query", limit=3)
+
+        assert len(result) == 3
+        assert mock_tavily.return_value.search.call_args.kwargs["max_results"] == 3
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_limit_above_tavily_maximum_is_clamped(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.return_value = self._response(1)
+
+        WebSearchTool().execute("test query", limit=50)
+
+        assert mock_tavily.return_value.search.call_args.kwargs["max_results"] == 20
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_api_failure_raises_loudly(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.side_effect = Exception("invalid api key")
+
+        with pytest.raises(RuntimeError, match="Web search failed"):
+            WebSearchTool().execute("test query")
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_api_failure_names_the_backend(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.side_effect = Exception("quota exceeded")
+
+        with pytest.raises(RuntimeError, match="tavily"):
+            WebSearchTool().execute("test query")
+
+    def test_missing_sdk_raises_import_error(self, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        monkeypatch.setattr("kader.tools.web.TavilyClient", None)
+
+        with pytest.raises(ImportError, match="tavily-python"):
+            WebSearchTool().execute("test query")
+
+    @patch("kader.tools.web.ollama")
+    @patch("kader.tools.web.TavilyClient")
+    async def test_aexecute_runs_on_tavily(self, mock_tavily, mock_ollama, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.search.return_value = self._response(1)
+
+        result = await WebSearchTool().aexecute("test query")
+
+        assert len(result) == 1
+        mock_ollama.web_search.assert_not_called()
+
+    @patch("kader.tools.web.ollama")
+    @patch("kader.tools.web.TavilyClient")
+    def test_empty_key_falls_back_to_ollama(
+        self, mock_tavily, mock_ollama, monkeypatch
+    ):
+        monkeypatch.setenv("TAVILY_API_KEY", "")
+        mock_ollama.web_search.return_value = {"results": [{"title": "Ollama result"}]}
+
+        result = WebSearchTool().execute("test query")
+
+        assert result[0]["title"] == "Ollama result"
+        mock_tavily.assert_not_called()
+
+
+class TestWebFetchTavily:
+    """Tests for the Tavily extract backend."""
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_returns_raw_content(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.extract.return_value = {
+            "results": [{"url": "https://example.com", "raw_content": "page text"}],
+            "failed_results": [],
+        }
+
+        result = WebFetchTool().execute("https://example.com")
+
+        assert result == "page text"
+        mock_tavily.return_value.extract.assert_called_once_with(
+            urls=["https://example.com"]
+        )
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_failed_result_raises_with_tavily_reason(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.extract.return_value = {
+            "results": [],
+            "failed_results": [
+                {"url": "https://blocked.example", "error": "URL is not reachable"}
+            ],
+        }
+
+        with pytest.raises(RuntimeError, match="URL is not reachable"):
+            WebFetchTool().execute("https://blocked.example")
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_empty_response_raises_with_a_reason(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.extract.return_value = {
+            "results": [],
+            "failed_results": [],
+        }
+
+        with pytest.raises(RuntimeError, match="no content was returned"):
+            WebFetchTool().execute("https://example.com")
+
+    @patch("kader.tools.web.TavilyClient")
+    def test_extract_error_raises_loudly(self, mock_tavily, monkeypatch):
+        monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+        mock_tavily.return_value.extract.side_effect = Exception("boom")
+
+        with pytest.raises(RuntimeError, match="Web fetch failed"):
+            WebFetchTool().execute("https://example.com")
+
+    @patch("kader.tools.web.ollama")
+    @patch("kader.tools.web.TavilyClient")
+    def test_blank_key_falls_back_to_ollama(
+        self, mock_tavily, mock_ollama, monkeypatch
+    ):
+        monkeypatch.setenv("TAVILY_API_KEY", "   ")
+        mock_ollama.web_fetch.return_value = {"content": "from ollama"}
+
+        assert WebFetchTool().execute("https://example.com") == "from ollama"
+        mock_tavily.assert_not_called()
