@@ -13,6 +13,8 @@ from kader.tools import (
     GlobTool,
     GrepTool,
     CommandExecutorTool,
+    WebSearchTool,
+    WebFetchTool,
     AgentTool,
     TodoTool,
     SkillsTool,
@@ -85,6 +87,50 @@ cmd_tool = CommandExecutorTool()
 result = cmd_tool.execute(command="ls -la")
 result = cmd_tool.execute(command="python -c 'print(1 + 1)'")
 ```
+
+## Web Tools
+
+`WebSearchTool` and `WebFetchTool` share one contract and choose their backend
+on every call, from the environment:
+
+| `TAVILY_API_KEY` | Backend |
+|---|---|
+| set to a real key | Tavily — Search for `web_search`, Extract for `web_fetch` |
+| unset, empty or whitespace | Ollama — `ollama.web_search` / `ollama.web_fetch` (the default) |
+
+Put the key in `~/.kader/.env` to opt in:
+
+```
+TAVILY_API_KEY='tvly-...'
+```
+
+Both backends answer with the same shapes, so nothing about how the tools are
+called changes:
+
+```python
+from kader.tools import WebFetchTool, WebSearchTool
+
+search_tool = WebSearchTool()
+results = search_tool.execute("kader agent framework", limit=5)
+# [{"title": ..., "url": ..., "content": ...}, ...]
+
+fetch_tool = WebFetchTool()
+page = fetch_tool.execute("https://example.com/docs")   # str
+```
+
+Worth knowing:
+
+- Results carry **only** `title`, `url` and `content`. Tavily's extras
+  (`score`, `raw_content`, images, favicons) are deliberately dropped so they
+  cannot fill the context window.
+- `limit` is capped at 10 by the tool schema; Tavily itself accepts up to 20
+  and the request is clamped to that range if you call the tool directly.
+- Tavily charges per call — the tools use `search_depth="basic"` (1 credit),
+  never `advanced`.
+- A Tavily failure raises `RuntimeError` naming the backend (for example
+  `Web search failed (tavily): …`). There is **no** silent fallback to Ollama:
+  a bad or out-of-credit key stays visible.
+- Without a key the tools behave exactly as before and require `ollama`.
 
 ## Todo Tool
 
