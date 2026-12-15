@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logos/kader.png" alt="Kader logo" width="280">
+</p>
+
 # Kader
 
 Kader is an intelligent coding agent designed to assist with software development tasks. It provides a comprehensive framework for building AI-powered agents with advanced reasoning capabilities and tool integration.
