@@ -10,6 +10,7 @@ nav:
   - Getting Started:
     - Guide: guide.md
     - Configuration: configuration.md
+    - Working with Agents: working-with-agents.md
   - Core Framework:
     - Overview: core-framework/index.md
     - Harness: core-framework/harness.md
