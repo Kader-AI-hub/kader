@@ -28,6 +28,7 @@ Kader is an intelligent coding agent designed to assist with software developmen
 ## Quick Links
 
 - [Getting Started Guide](guide.md) - Installation and basic usage
+- [Working with Agents](working-with-agents.md) - Agent types, skills, and the kader-skills pack
 - [Core Framework](core-framework/index.md) - Framework documentation for developers
 - [Harness](core-framework/harness.md) - Build your own harness (code or YAML)
 - [CLI Reference](cli/index.md) - Command-line interface documentation
