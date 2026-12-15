@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/imgs/kader.png" alt="Kader logo" width="280">
+</p>
+
 # Kader
 
 ![Kader CLI](assets/imgs/kader-cli.png)
