@@ -175,8 +175,8 @@ class KaderApp(BaseHarness):
     def _emit_reasoning(self, header: str, body: str) -> None:
         """Render reasoning output as a TUI panel (agent thread).
 
-        The header (agent, model, reasoning effort) becomes the panel
-        title prefixed with ``reasoning ·``; the reasoning text renders
+        The header (model, reasoning effort) becomes the panel title
+        prefixed with ``reasoning ·``; the reasoning text renders
         dim-green inside so it stays visually secondary to the answer.
         :class:`rich.text.Text` is used throughout so reasoning text
         containing ``[brackets]`` is never parsed as Rich markup, and the
@@ -184,7 +184,7 @@ class KaderApp(BaseHarness):
         intact.
 
         Args:
-            header: One-line label (agent, model, reasoning effort).
+            header: One-line label (model, reasoning effort).
             body: The reasoning/thinking text (may be empty).
         """
         spinner_active = self._spinner_live is not None

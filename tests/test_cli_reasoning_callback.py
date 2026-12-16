@@ -26,7 +26,7 @@ def _response(reasoning: str | None = None, model: str = "test-model") -> LLMRes
 # ── Effort capture (on_llm_start) + emission (on_llm_end) ─────────────
 
 
-def test_emits_reasoning_with_agent_model_and_effort() -> None:
+def test_emits_reasoning_with_model_and_effort() -> None:
     emitted: list[tuple[str, str]] = []
     cb = ReasoningLoggerCallback(on_reasoning=lambda h, b: emitted.append((h, b)))
 
@@ -37,7 +37,8 @@ def test_emits_reasoning_with_agent_model_and_effort() -> None:
     assert returned is response  # response is never mutated
     assert len(emitted) == 1
     header, body = emitted[0]
-    assert "[reasoning] executor · gpt-6 · thinking: high" == header
+    # Model and effort only: the agent name is not part of the label
+    assert "[reasoning] gpt-6 · thinking: high" == header
     assert body == "thinking hard"
 
 
@@ -92,13 +93,15 @@ def test_effort_is_per_agent_and_falls_back_when_missing() -> None:
     emitted: list[tuple[str, str]] = []
     cb = ReasoningLoggerCallback(on_reasoning=lambda h, b: emitted.append((h, b)))
 
+    # Each agent's effort is paired with its own response (agent names
+    # differ) even though the label itself carries no agent name.
     cb.on_llm_start(_context("planner"), [], ModelConfig(reasoning_effort="high"))
     cb.on_llm_start(_context("executor"), [], ModelConfig(reasoning_effort="low"))
-    cb.on_llm_end(_context("planner"), [], _response(reasoning="p"))
-    cb.on_llm_end(_context("executor"), [], _response(reasoning="e"))
+    cb.on_llm_end(_context("planner"), [], _response(reasoning="p", model="model-a"))
+    cb.on_llm_end(_context("executor"), [], _response(reasoning="e", model="model-b"))
 
-    assert "thinking: high" in emitted[0][0]
-    assert "thinking: low" in emitted[1][0]
+    assert emitted[0][0] == "[reasoning] model-a · thinking: high"
+    assert emitted[1][0] == "[reasoning] model-b · thinking: low"
 
 
 def test_returns_response_without_reasoning_content_untouched() -> None:
@@ -173,13 +176,13 @@ def test_emit_reasoning_prints_literally_and_restores_spinner() -> None:
     app._spinner_live = object()  # type: ignore[assignment]
 
     app._emit_reasoning(
-        "[reasoning] planner · gpt-6 · thinking: high",
+        "[reasoning] gpt-6 · thinking: high",
         "watch out for [brackets] and [not markup]",
     )
 
     text = output.getvalue()
     # Prefixed title with the raw "[reasoning]" prefix replaced
-    assert "reasoning · planner · gpt-6 · thinking: high" in text
+    assert "reasoning · gpt-6 · thinking: high" in text
     assert "[reasoning]" not in text
     # Rich markup must not be parsed: the body shows up literally
     assert "watch out for [brackets] and [not markup]" in text
@@ -195,10 +198,10 @@ def test_emit_reasoning_empty_body_prints_label_only() -> None:
     assert isinstance(output, StringIO)
 
     app._spinner_live = None
-    app._emit_reasoning("[reasoning] planner · thinking: default", "")
+    app._emit_reasoning("[reasoning] gpt-6 · thinking: default", "")
 
     text = output.getvalue()
-    assert "reasoning · planner · thinking: default" in text
+    assert "reasoning · gpt-6 · thinking: default" in text
     # No panel border when there is no reasoning text to show
     assert "╭" not in text
 
@@ -211,6 +214,6 @@ def test_emit_reasoning_does_not_restart_stopped_spinner() -> None:
     app.start_spinner = lambda: calls.append("start")  # type: ignore[method-assign]
     app._spinner_live = None
 
-    app._emit_reasoning("[reasoning] planner · default", "body")
+    app._emit_reasoning("[reasoning] gpt-6 · thinking: default", "body")
 
     assert calls == ["stop"]

@@ -1,9 +1,8 @@
 """Reasoning/thinking logger callback for the Kader CLI.
 
 Prints the model's hidden reasoning/thinking content to the console after
-every LLM call, labelled with the agent that produced it (planner, executor
-or any sub-agent) and with the reasoning effort the call ran with. Nothing
-is written to disk.
+every LLM call, labelled with the model and the reasoning effort the call
+ran with. Nothing is written to disk.
 
 The callback itself is UI-agnostic: it emits plain strings through the
 ``on_reasoning`` callable it is constructed with, so rendering (and the
@@ -26,7 +25,7 @@ class ReasoningLoggerCallback(BaseCallback):
 
     Args:
         on_reasoning: Emitter called with ``(header, body)`` plain strings.
-            ``header`` is a one-line label (agent, model, effort); ``body``
+            ``header`` is a one-line label (model, effort); ``body``
             is the reasoning text (empty when the model produced none).
         only_when_reasoning: When True (default), emit only if the response
             carries reasoning text; non-thinking models stay quiet.
@@ -69,7 +68,11 @@ class ReasoningLoggerCallback(BaseCallback):
         messages: list[Any],
         response: Any,
     ) -> Any:
-        """Emit the reasoning text with agent, model and effort label."""
+        """Emit the reasoning text with model and effort label.
+
+        The agent name from ``context`` only pairs the effort captured in
+        ``on_llm_start`` with this response; it is not part of the label.
+        """
         agent_name = context.agent_name
         effort = self._pending_effort.pop(agent_name, "thinking: default")
 
@@ -78,7 +81,7 @@ class ReasoningLoggerCallback(BaseCallback):
             return response
 
         model = getattr(response, "model", None) or "unknown"
-        header = f"[reasoning] {agent_name} · {model} · {effort}"
+        header = f"[reasoning] {model} · {effort}"
         self._on_reasoning(header, str(reasoning or ""))
         return response
 
