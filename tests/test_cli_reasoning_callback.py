@@ -178,11 +178,29 @@ def test_emit_reasoning_prints_literally_and_restores_spinner() -> None:
     )
 
     text = output.getvalue()
-    # Rich markup must not be parsed: everything shows up literally
-    assert "[reasoning] planner · gpt-6 · thinking: high" in text
+    # Thought-emoji title with the raw "[reasoning]" prefix replaced
+    assert "💭 planner · gpt-6 · thinking: high" in text
+    assert "[reasoning]" not in text
+    # Rich markup must not be parsed: the body shows up literally
     assert "watch out for [brackets] and [not markup]" in text
+    # Rendered as a bordered panel, like the other TUI blocks
+    assert "╭" in text and "╰" in text
     # Spinner paused around the print, then resumed
     assert calls == ["stop", "start"]
+
+
+def test_emit_reasoning_empty_body_prints_label_only() -> None:
+    app = _bare_app()
+    output = app.console.file
+    assert isinstance(output, StringIO)
+
+    app._spinner_live = None
+    app._emit_reasoning("[reasoning] planner · thinking: default", "")
+
+    text = output.getvalue()
+    assert "💭 planner · thinking: default" in text
+    # No panel border when there is no reasoning text to show
+    assert "╭" not in text
 
 
 def test_emit_reasoning_does_not_restart_stopped_spinner() -> None:

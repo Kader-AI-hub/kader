@@ -173,11 +173,15 @@ class KaderApp(BaseHarness):
         return workflow
 
     def _emit_reasoning(self, header: str, body: str) -> None:
-        """Print reasoning output through the Rich console (agent thread).
+        """Render reasoning output as a TUI panel (agent thread).
 
-        Uses :class:`rich.text.Text` so reasoning text containing
-        ``[brackets]`` is never parsed as Rich markup, and pauses the
-        spinner for the duration so the ``Live`` display stays intact.
+        The header (agent, model, reasoning effort) becomes the panel
+        title prefixed with a thought emoji; the reasoning text renders
+        dim-green inside so it stays visually secondary to the answer.
+        :class:`rich.text.Text` is used throughout so reasoning text
+        containing ``[brackets]`` is never parsed as Rich markup, and the
+        spinner is paused for the duration so the ``Live`` display stays
+        intact.
 
         Args:
             header: One-line label (agent, model, reasoning effort).
@@ -185,9 +189,24 @@ class KaderApp(BaseHarness):
         """
         spinner_active = self._spinner_live is not None
         self.stop_spinner()
-        self.console.print(Text(header, style="bold green"))
+
+        # "[reasoning] planner · gpt-6 · thinking: high" →
+        # "💭 planner · gpt-6 · thinking: high"
+        label = header.removeprefix("[reasoning] ")
+        title = Text(f"💭 {label}", style="green")
+
         if body:
-            self.console.print(Text(body, style="green"))
+            panel = Panel(
+                Text(body, style="dim green"),
+                title=title,
+                border_style="dim green",
+                padding=(0, 1),
+            )
+            self.console.print(panel)
+        else:
+            # Nothing to show beyond the label (only_when_reasoning=False)
+            self.console.print(title)
+
         if spinner_active:
             self.start_spinner()
 
