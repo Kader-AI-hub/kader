@@ -178,8 +178,8 @@ def test_emit_reasoning_prints_literally_and_restores_spinner() -> None:
     )
 
     text = output.getvalue()
-    # Thought-emoji title with the raw "[reasoning]" prefix replaced
-    assert "💭 planner · gpt-6 · thinking: high" in text
+    # Prefixed title with the raw "[reasoning]" prefix replaced
+    assert "reasoning · planner · gpt-6 · thinking: high" in text
     assert "[reasoning]" not in text
     # Rich markup must not be parsed: the body shows up literally
     assert "watch out for [brackets] and [not markup]" in text
@@ -198,7 +198,7 @@ def test_emit_reasoning_empty_body_prints_label_only() -> None:
     app._emit_reasoning("[reasoning] planner · thinking: default", "")
 
     text = output.getvalue()
-    assert "💭 planner · thinking: default" in text
+    assert "reasoning · planner · thinking: default" in text
     # No panel border when there is no reasoning text to show
     assert "╭" not in text
 

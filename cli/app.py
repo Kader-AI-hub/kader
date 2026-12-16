@@ -176,7 +176,7 @@ class KaderApp(BaseHarness):
         """Render reasoning output as a TUI panel (agent thread).
 
         The header (agent, model, reasoning effort) becomes the panel
-        title prefixed with a thought emoji; the reasoning text renders
+        title prefixed with ``reasoning ·``; the reasoning text renders
         dim-green inside so it stays visually secondary to the answer.
         :class:`rich.text.Text` is used throughout so reasoning text
         containing ``[brackets]`` is never parsed as Rich markup, and the
@@ -191,9 +191,9 @@ class KaderApp(BaseHarness):
         self.stop_spinner()
 
         # "[reasoning] planner · gpt-6 · thinking: high" →
-        # "💭 planner · gpt-6 · thinking: high"
+        # "reasoning · planner · gpt-6 · thinking: high"
         label = header.removeprefix("[reasoning] ")
-        title = Text(f"💭 {label}", style="green")
+        title = Text(f"reasoning · {label}", style="green")
 
         if body:
             panel = Panel(
