@@ -8,4 +8,10 @@ from kader.harness.callbacks import (
     load_callbacks_from_settings,
 )
 
-__all__ = ["load_callbacks_from_settings", "SubagentTrackerCallback"]
+from .reasoning_logger import ReasoningLoggerCallback
+
+__all__ = [
+    "load_callbacks_from_settings",
+    "SubagentTrackerCallback",
+    "ReasoningLoggerCallback",
+]

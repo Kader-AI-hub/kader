@@ -31,6 +31,7 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.table import Table
+from rich.text import Text
 
 from kader.harness import (
     COMMAND_NAMES,
@@ -46,6 +47,8 @@ from kader.harness import (
     UpdateCommand,
     migrate_settings,
 )
+
+from .callbacks import ReasoningLoggerCallback
 
 # Suppress warnings
 warnings.filterwarnings("ignore")
@@ -121,6 +124,10 @@ class KaderApp(BaseHarness):
         self._subagent_depth: int = 0
         self._subagent_stack: list[str] = []
 
+        # CLI-only reasoning/thinking logger; attached to the workflow in
+        # _create_workflow so other harnesses are unaffected.
+        self._reasoning_logger: ReasoningLoggerCallback | None = None
+
         # This harness is its own UI implementation
         self.ui = self
 
@@ -136,6 +143,53 @@ class KaderApp(BaseHarness):
             completer=command_completer,
             complete_while_typing=True,
         )
+
+    # ── Workflow construction ───────────────────────────────────────
+
+    def _create_workflow(self, model_name: str, session_id: str | None = None) -> Any:
+        """Build the workflow and attach the CLI-only reasoning logger.
+
+        Args:
+            model_name: Planner model string.
+            session_id: Optional session to resume.
+
+        Returns:
+            The workflow built by :meth:`BaseHarness._create_workflow`.
+        """
+        workflow = super()._create_workflow(model_name, session_id)
+
+        self._reasoning_logger = ReasoningLoggerCallback(
+            on_reasoning=self._emit_reasoning
+        )
+        # The planner and every AgentTool are constructed with this same list
+        # (all of them do `callbacks or []` on a non-empty list, because the
+        # base workflow always holds the subagent tracker), so appending here
+        # covers the planner, the executor and every sub-agent. The explicit
+        # planner append keeps it correct even if that stops being true.
+        workflow.callbacks.append(self._reasoning_logger)
+        if workflow.planner.callbacks is not workflow.callbacks:
+            workflow.planner.callbacks.append(self._reasoning_logger)
+
+        return workflow
+
+    def _emit_reasoning(self, header: str, body: str) -> None:
+        """Print reasoning output through the Rich console (agent thread).
+
+        Uses :class:`rich.text.Text` so reasoning text containing
+        ``[brackets]`` is never parsed as Rich markup, and pauses the
+        spinner for the duration so the ``Live`` display stays intact.
+
+        Args:
+            header: One-line label (agent, model, reasoning effort).
+            body: The reasoning/thinking text (may be empty).
+        """
+        spinner_active = self._spinner_live is not None
+        self.stop_spinner()
+        self.console.print(Text(header, style="bold green"))
+        if body:
+            self.console.print(Text(body, style="green"))
+        if spinner_active:
+            self.start_spinner()
 
     # ── HarnessUI: output ───────────────────────────────────────────
 
