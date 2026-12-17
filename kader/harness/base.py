@@ -387,6 +387,31 @@ class BaseHarness:
 
     # ── Unfinished TODO hand-over ────────────────────────────────────
 
+    def _current_todo_plan(self) -> tuple[Any, str, str] | None:
+        """Resolve the todo plan the harness should be tracking, defensively.
+
+        Shared by the pending-items note and the continuation check so the two
+        cannot drift apart, and so a partially built workflow never turns plan
+        bookkeeping into an error.
+
+        Returns:
+            ``(todo_tool, todo_id, session_id)`` when a todo tool has a
+            current list for an active session, otherwise ``None``.
+        """
+        workflow = getattr(self, "_workflow", None)
+        planner = getattr(workflow, "planner", None)
+        tools_map = getattr(planner, "tools_map", None)
+        todo_tool = tools_map.get("todo_tool") if hasattr(tools_map, "get") else None
+        if todo_tool is None:
+            return None
+
+        todo_id = getattr(todo_tool, "current_todo_id", None)
+        session_id = getattr(workflow, "session_id", None)
+        if not todo_id or not session_id:
+            return None
+
+        return todo_tool, todo_id, session_id
+
     def _pending_todo_items(self) -> list[dict[str, Any]]:
         """Items of the current TODO list that are not finished yet.
 
@@ -400,15 +425,10 @@ class BaseHarness:
             an empty list when there is no session, no todo tool, no current
             list or nothing left to do.
         """
-        planner = getattr(self._workflow, "planner", None)
-        todo_tool = getattr(planner, "tools_map", {}).get("todo_tool")
-        if todo_tool is None:
+        plan = self._current_todo_plan()
+        if plan is None:
             return []
-
-        todo_id = getattr(todo_tool, "current_todo_id", None)
-        session_id = getattr(self._workflow, "session_id", None)
-        if not todo_id or not session_id:
-            return []
+        todo_tool, todo_id, session_id = plan
 
         try:
             raw = todo_tool.execute(
@@ -620,22 +640,21 @@ class BaseHarness:
             completed (no continuation should be sent), False while items of
             the current list remain unfinished.
         """
-        if not self._workflow.session_id:
+        plan = self._current_todo_plan()
+        if plan is None:
             return True
-
-        todo_tool = self._workflow.planner.tools_map.get("todo_tool")
-        if not todo_tool:
-            return True
-
-        current_todo_id = getattr(todo_tool, "current_todo_id", None)
-        if not current_todo_id:
-            return True
+        todo_tool, todo_id, session_id = plan
 
         is_complete = getattr(todo_tool, "is_todo_complete", None)
         if is_complete is None:
             return True
 
-        return is_complete(self._workflow.session_id, current_todo_id)
+        try:
+            return bool(is_complete(session_id, todo_id))
+        except Exception:
+            # A failing check ends the turn; it must never keep it looping.
+            logger.warning(f"Todo completeness check failed for '{todo_id}'")
+            return True
 
     def _get_last_assistant_message(self) -> str | None:
         """

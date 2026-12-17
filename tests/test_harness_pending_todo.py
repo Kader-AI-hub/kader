@@ -335,3 +335,64 @@ async def test_arun_does_not_continue_after_the_list_is_deleted(make_harness) ->
 
     # The only message is the user's own; no "continue" was sent.
     assert workflow.received == ["what time is it?"]
+
+
+# ── Defensive access ──────────────────────────────────────────────────
+
+
+async def test_plan_bookkeeping_is_safe_without_a_workflow(make_harness) -> None:
+    """A harness with no workflow must not raise out of either check."""
+    harness, _ = make_harness()
+    harness._workflow = None
+
+    assert await harness._should_send_continuation() is True
+    assert harness._pending_todo_items() == []
+    assert harness._with_pending_todo("what time is it?") == "what time is it?"
+
+
+async def test_plan_bookkeeping_is_safe_without_a_planner(make_harness) -> None:
+    harness, workflow = make_harness(
+        _todo_tool([{"task": "add tests", "status": "not-started"}])
+    )
+    workflow.planner = None
+
+    assert await harness._should_send_continuation() is True
+    assert harness._pending_todo_items() == []
+
+
+async def test_plan_bookkeeping_is_safe_without_a_tools_map(make_harness) -> None:
+    harness, workflow = make_harness(
+        _todo_tool([{"task": "add tests", "status": "not-started"}])
+    )
+    workflow.planner.tools_map = None
+
+    assert await harness._should_send_continuation() is True
+    assert harness._pending_todo_items() == []
+
+
+async def test_plan_bookkeeping_is_safe_without_a_completeness_check(
+    make_harness,
+) -> None:
+    """A todo tool that predates is_todo_complete must not break the turn."""
+
+    class _ToolWithoutCheck:
+        current_todo_id = "plan-1"
+
+    harness, _ = make_harness(_ToolWithoutCheck())
+
+    assert await harness._should_send_continuation() is True
+    assert harness._pending_todo_items() == []
+
+
+async def test_plan_bookkeeping_is_safe_when_the_check_raises(make_harness) -> None:
+    """A failing check ends the turn instead of looping continuations."""
+
+    class _ExplodingTool:
+        current_todo_id = "plan-1"
+
+        def is_todo_complete(self, session_id: str, todo_id: str) -> bool:
+            raise RuntimeError("boom")
+
+    harness, _ = make_harness(_ExplodingTool())
+
+    assert await harness._should_send_continuation() is True
