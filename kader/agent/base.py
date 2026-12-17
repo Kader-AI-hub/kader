@@ -993,10 +993,6 @@ class BaseAgent:
                         estimated_cost.total_cost,
                     )
 
-            # Save session update
-            if self.use_persistence:
-                self._save_session()
-
             # Check for tool calls
             if response.has_tool_calls:
                 tool_result = self._process_tool_calls(response)
@@ -1007,6 +1003,24 @@ class BaseAgent:
                     from kader.tools.base import ToolExecutionRejected
 
                     user_elaboration = tool_result[1]
+
+                    # Persist the declined turn before raising: an assistant
+                    # message with tool_calls and no tool results is rejected
+                    # by every provider on resume, so close each pending call
+                    # with a synthetic tool result first.
+                    for rejected_call in response.tool_calls or []:
+                        self.memory.add_message(
+                            Message.tool(
+                                tool_call_id=rejected_call.get("id", ""),
+                                content="User rejected this tool execution.",
+                            )
+                        )
+                    if user_elaboration:
+                        self.memory.add_message(Message.user(user_elaboration))
+
+                    if self.use_persistence:
+                        self._save_session()
+
                     raise ToolExecutionRejected(
                         "User rejected the tool execution. "
                         "Please wait for additional context.",
@@ -1062,7 +1076,9 @@ class BaseAgent:
                 # Loop continues to feed tool outputs back to LLM
                 continue
             else:
-                # No tools, final response
+                # No tools, final response: persist the completed turn
+                if self.use_persistence:
+                    self._save_session()
                 final_response = response
                 break
 
@@ -1202,10 +1218,6 @@ class BaseAgent:
                         estimated_cost.total_cost,
                     )
 
-            # Save session update
-            if self.use_persistence:
-                await self._asave_session()
-
             if response.has_tool_calls:
                 tool_result = await self._aprocess_tool_calls(response)
 
@@ -1215,6 +1227,24 @@ class BaseAgent:
                     from kader.tools.base import ToolExecutionRejected
 
                     user_elaboration = tool_result[1]
+
+                    # Persist the declined turn before raising: an assistant
+                    # message with tool_calls and no tool results is rejected
+                    # by every provider on resume, so close each pending call
+                    # with a synthetic tool result first.
+                    for rejected_call in response.tool_calls or []:
+                        self.memory.add_message(
+                            Message.tool(
+                                tool_call_id=rejected_call.get("id", ""),
+                                content="User rejected this tool execution.",
+                            )
+                        )
+                    if user_elaboration:
+                        self.memory.add_message(Message.user(user_elaboration))
+
+                    if self.use_persistence:
+                        await self._asave_session()
+
                     raise ToolExecutionRejected(
                         "User rejected the tool execution. "
                         "Please wait for additional context.",
@@ -1267,6 +1297,9 @@ class BaseAgent:
                     await self._asave_session()
                 continue
             else:
+                # No tools, final response: persist the completed turn
+                if self.use_persistence:
+                    await self._asave_session()
                 final_response = response
                 break
 
@@ -1315,7 +1348,10 @@ class BaseAgent:
 
         self.memory.add_message(final_msg)
 
-        if self.use_persistence:
+        # Persist only complete states: an aggregated message that carries
+        # tool_calls would be saved without its tool results, which providers
+        # reject on resume.
+        if self.use_persistence and not aggregated_tool_calls:
             await self._asave_session()
 
     # -------------------------------------------------------------------------

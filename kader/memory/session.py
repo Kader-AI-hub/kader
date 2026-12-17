@@ -12,6 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .jsonl import (
+    aload_conversation_messages,
+    asave_conversation_messages,
+    load_conversation_messages,
+    save_conversation_messages,
+)
 from .state import AgentState
 from .types import (
     MemoryConfig,
@@ -459,7 +465,7 @@ class FileSessionManager(SessionManager):
             messages: List of message dictionaries
         """
         conversation_file = self._conversation_file(session_id)
-        save_json(conversation_file, {"messages": messages})
+        save_conversation_messages(conversation_file, messages)
 
         # Update session timestamp
         self._update_session_timestamp(session_id)
@@ -474,8 +480,7 @@ class FileSessionManager(SessionManager):
             List of message dictionaries
         """
         conversation_file = self._conversation_file(session_id)
-        data = load_json(conversation_file)
-        return data.get("messages", [])
+        return load_conversation_messages(conversation_file)
 
     def _update_session_timestamp(self, session_id: str) -> None:
         """Update the session's updated_at timestamp.
@@ -676,7 +681,7 @@ class AsyncFileSessionManager(FileSessionManager):
             messages: List of message dictionaries
         """
         self._ensure_directories()
-        await asave_json(self._conversation_file(session_id), {"messages": messages})
+        await asave_conversation_messages(self._conversation_file(session_id), messages)
 
     async def async_load_conversation(self, session_id: str) -> list[dict[str, Any]]:
         """Load conversation history for a session (async).
@@ -688,10 +693,7 @@ class AsyncFileSessionManager(FileSessionManager):
             List of message dictionaries
         """
         conversation_file = self._conversation_file(session_id)
-        if not conversation_file.exists():
-            return []
-        data = await aload_json(conversation_file)
-        return data.get("messages", [])
+        return await aload_conversation_messages(conversation_file)
 
     async def _async_update_session_timestamp(self, session_id: str) -> None:
         """Update the session's updated_at timestamp (async)."""
