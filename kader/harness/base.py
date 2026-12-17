@@ -43,7 +43,6 @@ from tenacity import (
 from kader.memory import AsyncFileSessionManager, MemoryConfig
 from kader.providers import LLMProviderFactory, ModelConfig
 from kader.utils import agenerate_session_title
-from kader.utils.todo_metadata import TodoMetadataHandler
 from kader.workflows import PlannerExecutorWorkflow
 
 from .callbacks import SubagentTrackerCallback, load_callbacks_from_settings
@@ -610,11 +609,16 @@ class BaseHarness:
 
     async def _should_send_continuation(self) -> bool:
         """
-        Check if we should send a continuation message based on todo metadata.
+        Check whether the current plan still has unfinished items.
+
+        Completeness is read from the todo file, which is written
+        synchronously by the tool, so this cannot race with the background
+        metadata writer.
 
         Returns:
-            True if the current todo is complete and we should continue,
-            False if the todo is not complete and we should stop.
+            True when there is no plan to finish or every item of it is
+            completed (no continuation should be sent), False while items of
+            the current list remain unfinished.
         """
         if not self._workflow.session_id:
             return True
@@ -627,10 +631,11 @@ class BaseHarness:
         if not current_todo_id:
             return True
 
-        metadata_handler = TodoMetadataHandler()
-        return await metadata_handler.is_todo_complete(
-            self._workflow.session_id, current_todo_id
-        )
+        is_complete = getattr(todo_tool, "is_todo_complete", None)
+        if is_complete is None:
+            return True
+
+        return is_complete(self._workflow.session_id, current_todo_id)
 
     def _get_last_assistant_message(self) -> str | None:
         """
