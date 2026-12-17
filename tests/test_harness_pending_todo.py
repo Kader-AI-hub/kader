@@ -271,3 +271,67 @@ async def test_continuation_carries_the_still_open_items(
     assert sent.startswith("[PENDING TODO")
     assert "1. [in-progress] add tests" in sent
     assert sent.endswith("continue")
+
+
+# ── Deciding whether to continue ───────────────────────────────────────
+
+
+async def test_deleted_list_means_the_plan_is_complete(make_harness) -> None:
+    """Regression: after a delete the harness must not keep continuing."""
+    tool = _todo_tool([{"task": "add tests", "status": "completed"}])
+    harness, _ = make_harness(tool)
+
+    tool.execute(action="delete", todo_id="plan-1", session_id=SESSION_ID)
+
+    assert tool.current_todo_id is None
+    assert await harness._should_send_continuation() is True
+
+
+async def test_completeness_is_read_from_the_file_not_the_metadata_cache(
+    make_harness,
+) -> None:
+    """The metadata write is still a background task when the check runs."""
+    tool = TodoTool()
+    tool.set_session_id(SESSION_ID)
+    harness, _ = make_harness(tool)
+
+    tool.execute(
+        action="create",
+        todo_id="plan-race",
+        items=[{"task": "add tests", "status": "completed"}],
+        session_id=SESSION_ID,
+    )
+    metadata_path = tool._metadata_handler._get_metadata_path(SESSION_ID)
+
+    # Nothing has awaited since the write was scheduled, so it has not landed.
+    assert not metadata_path.exists()
+
+    assert await harness._should_send_continuation() is True
+
+
+async def test_unfinished_items_still_request_continuation(make_harness) -> None:
+    """Guard against overcorrecting: an open plan must still be reported."""
+    tool = _todo_tool([{"task": "add tests", "status": "not-started"}])
+    harness, _ = make_harness(tool)
+
+    assert await harness._should_send_continuation() is False
+
+
+async def test_empty_list_means_the_plan_is_complete(make_harness) -> None:
+    tool = _todo_tool([])
+    harness, _ = make_harness(tool)
+
+    assert await harness._should_send_continuation() is True
+
+
+async def test_arun_does_not_continue_after_the_list_is_deleted(make_harness) -> None:
+    """End to end: no continuation roundtrips once the plan is gone."""
+    tool = _todo_tool([{"task": "add tests", "status": "completed"}])
+    harness, workflow = make_harness(tool)
+
+    tool.execute(action="delete", todo_id="plan-1", session_id=SESSION_ID)
+
+    await harness.arun("what time is it?")
+
+    # The only message is the user's own; no "continue" was sent.
+    assert workflow.received == ["what time is it?"]

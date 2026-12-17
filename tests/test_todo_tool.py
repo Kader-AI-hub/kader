@@ -144,3 +144,112 @@ def test_session_id_override(todo_tool):
         action="read", todo_id="other-session-list", session_id="other-session"
     )
     assert "[]" in result_read
+
+
+# --- Ghost pointer -----------------------------------------------------------
+
+
+def test_delete_clears_the_current_todo_pointer(todo_tool):
+    """A deleted list must not stay pointed at, or it reads as an open plan."""
+    todo_tool.execute(
+        action="create",
+        todo_id="list-ghost",
+        items=[{"task": "Task 1", "status": "completed"}],
+    )
+    assert todo_tool.current_todo_id == "list-ghost"
+
+    todo_tool.execute(action="delete", todo_id="list-ghost")
+
+    assert todo_tool.current_todo_id is None
+
+
+def test_delete_of_another_list_keeps_the_current_pointer(todo_tool):
+    """Deleting an older list must not lose the pointer to the active one."""
+    todo_tool.execute(action="create", todo_id="list-old", items=[])
+    todo_tool.execute(action="create", todo_id="list-active", items=[])
+    assert todo_tool.current_todo_id == "list-active"
+
+    todo_tool.execute(action="delete", todo_id="list-old")
+
+    assert todo_tool.current_todo_id == "list-active"
+
+
+def test_delete_of_an_unknown_list_keeps_the_current_pointer(todo_tool):
+    todo_tool.execute(action="create", todo_id="list-active", items=[])
+
+    todo_tool.execute(action="delete", todo_id="list-never-existed")
+
+    assert todo_tool.current_todo_id == "list-active"
+
+
+# --- Completeness read from the todo file ------------------------------------
+
+
+def test_is_todo_complete_for_a_missing_list(todo_tool):
+    """A deleted (or never created) list has nothing pending."""
+    assert todo_tool.is_todo_complete("test-session", "no-such-list") is True
+
+
+def test_is_todo_complete_for_an_empty_list(todo_tool):
+    todo_tool.execute(action="create", todo_id="list-empty", items=[])
+
+    assert todo_tool.is_todo_complete("test-session", "list-empty") is True
+
+
+def test_is_todo_complete_while_items_remain(todo_tool):
+    todo_tool.execute(
+        action="create",
+        todo_id="list-open",
+        items=[
+            {"task": "Task 1", "status": "completed"},
+            {"task": "Task 2", "status": "not-started"},
+        ],
+    )
+
+    assert todo_tool.is_todo_complete("test-session", "list-open") is False
+
+    todo_tool.execute(
+        action="update",
+        todo_id="list-open",
+        items=[
+            {"task": "Task 1", "status": "completed"},
+            {"task": "Task 2", "status": "in-progress"},
+        ],
+    )
+
+    assert todo_tool.is_todo_complete("test-session", "list-open") is False
+
+
+def test_is_todo_complete_when_everything_is_completed(todo_tool):
+    todo_tool.execute(
+        action="create",
+        todo_id="list-done",
+        items=[
+            {"task": "Task 1", "status": "completed"},
+            {"task": "Task 2", "status": "completed"},
+        ],
+    )
+
+    assert todo_tool.is_todo_complete("test-session", "list-done") is True
+
+
+def test_is_todo_complete_ignores_a_corrupt_file(todo_tool):
+    """A file we cannot read must never keep the harness looping."""
+    path = todo_tool._get_todo_path("test-session", "list-corrupt")
+    path.write_text("{not json", encoding="utf-8")
+
+    assert todo_tool.is_todo_complete("test-session", "list-corrupt") is True
+
+
+def test_is_todo_complete_does_not_read_metadata(todo_tool):
+    """Completeness comes from the todo file alone, not the metadata mirror."""
+    path = todo_tool._get_todo_path("test-session", "list-plain")
+    path.write_text(
+        json.dumps([{"task": "Task 1", "status": "completed"}]), encoding="utf-8"
+    )
+    metadata_path = todo_tool._metadata_handler._get_metadata_path("test-session")
+
+    # No metadata was ever written for this list; the old metadata-based check
+    # would read that absence as "incomplete".
+    assert not metadata_path.exists()
+    assert todo_tool.is_todo_complete("test-session", "list-plain") is True

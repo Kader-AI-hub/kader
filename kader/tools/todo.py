@@ -4,6 +4,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
 from kader.tools.base import BaseTool, ParameterSchema, ToolCategory
@@ -57,7 +58,8 @@ class TodoTool(BaseTool[str]):
                 "(not-started, in-progress, completed). "
                 "IMPORTANT: When updating, you can ONLY change the status of existing items. "
                 "You cannot add, remove, or modify task descriptions. "
-                "If you need to change tasks, delete and recreate the list."
+                "If you need to change tasks, delete and recreate the list. "
+                "Deleting a finished list is how you signal that the plan is complete."
             ),
             category=ToolCategory.UTILITY,
             direct_execution=True,
@@ -274,6 +276,44 @@ class TodoTool(BaseTool[str]):
             except json.JSONDecodeError:
                 return "Error: Failed to decode todo list JSON."
 
+    def is_todo_complete(self, session_id: str, todo_id: str) -> bool:
+        """Check whether a todo list is finished or gone.
+
+        Reads the todo file itself rather than the metadata mirror: the file is
+        written synchronously by create/update/delete, so this answer cannot
+        lag behind a background metadata write.
+
+        Args:
+            session_id: Session identifier.
+            todo_id: Todo list identifier.
+
+        Returns:
+            True when nothing is pending - the list was deleted or never
+            existed, it is empty, or every item is completed. False when any
+            item is still not-started or in-progress.
+        """
+        path = self._get_todo_path(session_id, todo_id)
+        if not path.exists():
+            # Deleted or never created: nothing is pending.
+            return True
+
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                items = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            logger.warning(
+                f"Unreadable todo list '{todo_id}' in session '{session_id}'"
+            )
+            return True
+
+        if not isinstance(items, list) or not items:
+            return True
+
+        return all(
+            isinstance(item, dict) and item.get("status") == "completed"
+            for item in items
+        )
+
     def _update_todo(
         self, session_id: str, todo_id: str, items: list[TodoItem] | None
     ) -> str:
@@ -337,4 +377,8 @@ class TodoTool(BaseTool[str]):
             return f"Error: Todo list '{todo_id}' not found."
 
         path.unlink()
+        # Do not keep pointing at a list that no longer exists: the harness
+        # treats a current list as a plan that may still be open.
+        if self._current_todo_id == todo_id:
+            self._current_todo_id = None
         return f"Successfully deleted todo list '{todo_id}'."
