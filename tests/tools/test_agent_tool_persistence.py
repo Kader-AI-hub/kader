@@ -1,10 +1,10 @@
-import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from kader.memory.jsonl import load_conversation_messages
 from kader.tools.agent import AgentTool
 
 
@@ -80,13 +80,11 @@ class TestAgentToolPersistence(unittest.IsolatedAsyncioTestCase):
         conversation_file = agent_dir / "conversation.json"
         self.assertTrue(conversation_file.exists())
 
-        # Verify file content
-        with open(conversation_file, "r") as f:
-            data = json.load(f)
-            self.assertIn("messages", data)
-            self.assertTrue(len(data["messages"]) >= 1)
-            self.assertEqual(data["messages"][0]["role"], "user")
-            self.assertEqual(data["messages"][0]["content"], "Some context")
+        # Verify file content (JSON Lines format)
+        messages = load_conversation_messages(conversation_file)
+        self.assertTrue(len(messages) >= 1)
+        self.assertEqual(messages[0]["role"], "user")
+        self.assertEqual(messages[0]["content"], "Some context")
 
     @patch("kader.tools.agent.ContextAggregator")
     @patch("kader.tools.agent.Checkpointer")

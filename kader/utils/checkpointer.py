@@ -8,12 +8,14 @@ human-readable markdown summaries.
 from pathlib import Path
 from typing import Any
 
+from kader.memory.jsonl import (
+    aload_conversation_messages,
+    load_conversation_messages,
+)
 from kader.memory.types import (
-    aload_json,
     aread_text,
     awrite_text,
     get_default_memory_dir,
-    load_json,
 )
 from kader.providers.base import BaseLLMProvider, Message
 
@@ -84,7 +86,7 @@ class Checkpointer:
         if not memory_path.exists():
             raise FileNotFoundError(f"Memory file not found: {memory_path}")
 
-        return load_json(memory_path)
+        return {"messages": load_conversation_messages(memory_path)}
 
     def _extract_messages(self, memory_data: dict[str, Any]) -> list[dict[str, Any]]:
         """
@@ -345,7 +347,7 @@ Create a structured summary following the format specified."""
         # Load and parse memory (async)
         if not path.exists():
             raise FileNotFoundError(f"Memory file not found: {path}")
-        memory_data = await aload_json(path)
+        memory_data = {"messages": await aload_conversation_messages(path)}
         messages = self._extract_messages(memory_data)
 
         if not messages:

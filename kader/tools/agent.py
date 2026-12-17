@@ -15,7 +15,8 @@ from kader.memory import (
     SlidingWindowConversationManager,
 )
 from kader.memory.compression import CompressionConfig, ToolOutputCompressor
-from kader.memory.types import aread_text, save_json
+from kader.memory.jsonl import save_conversation_messages
+from kader.memory.types import aread_text
 from kader.providers.base import BaseLLMProvider, Message
 from kader.utils import Checkpointer, ContextAggregator
 
@@ -57,15 +58,14 @@ class PersistentSlidingWindowConversationManager(SlidingWindowConversationManage
         self.file_path = file_path
 
     def _save(self) -> None:
-        """Save entire history to JSON."""
+        """Append the message history to the JSONL file."""
         try:
             # We want to save plain dicts
             messages_dicts = [msg.message for msg in self._messages]
-            data = {"messages": messages_dicts}
             # Ensure parent temp-directory exists is done by caller usually,
             # but best effort here:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            save_json(self.file_path, data)
+            save_conversation_messages(self.file_path, messages_dicts)
         except Exception:
             # Best effort save
             pass
@@ -111,12 +111,11 @@ class PersistentHierarchicalConversationManager(HierarchicalConversationManager)
         self.file_path = file_path
 
     def _save(self) -> None:
-        """Save entire history to JSON."""
+        """Append the message history to the JSONL file."""
         try:
             messages_dicts = [msg.message for msg in self._messages]
-            data = {"messages": messages_dicts}
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            save_json(self.file_path, data)
+            save_conversation_messages(self.file_path, messages_dicts)
         except Exception:
             pass
 

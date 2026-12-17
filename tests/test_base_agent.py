@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, List
 
+import pytest
+
 # Add project root
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -17,6 +19,7 @@ from kader.providers.base import (
     Usage,
 )
 from kader.tools import BaseTool, ParameterSchema, ToolRegistry
+from kader.tools.base import ToolExecutionRejected
 
 # --- Mock Components ---
 
@@ -294,3 +297,181 @@ def test_get_run_config_preserves_reasoning_fields():
     assert run_config.temperature == 0.3
     # Tools are injected alongside the preserved fields
     assert run_config.tools
+
+
+# --- Persistence: one save per complete turn --------------------------------
+
+
+class RecordingSessionManager:
+    """Session manager stub that records saves without touching the disk."""
+
+    def __init__(self) -> None:
+        self.saves: List[List[Any]] = []
+
+    def save_conversation(self, session_id: str, messages: List[Any]) -> None:
+        self.saves.append([dict(message) for message in messages])
+
+    def load_conversation(self, session_id: str) -> List[Any]:
+        return []
+
+    async def async_save_conversation(
+        self, session_id: str, messages: List[Any]
+    ) -> None:
+        self.save_conversation(session_id, messages)
+
+    async def async_load_conversation(self, session_id: str) -> List[Any]:
+        return []
+
+
+def _persistence_agent(
+    provider: MockLLMProvider, tools: List[Any] | None = None
+) -> BaseAgent:
+    """Build an agent whose persistence is enabled after construction.
+
+    Flipping the flag afterwards keeps the test away from the real
+    ``~/.kader`` directory and its logger setup.
+    """
+    agent = BaseAgent(
+        name="persist_agent",
+        system_prompt="Sys",
+        provider=provider,
+        tools=tools or [],
+        retry_attempts=1,
+    )
+    agent.use_persistence = True
+    agent.session_id = "test-session"
+    agent.session_manager = RecordingSessionManager()
+    return agent
+
+
+def _assert_loadable(messages: List[Any]) -> None:
+    """Assert no persisted state ends with unanswered tool_calls.
+
+    Providers reject that shape on resume, so a save must never produce it.
+    """
+    pending = set()
+    for message in messages:
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            for tool_call in message["tool_calls"]:
+                pending.add(tool_call.get("id"))
+        elif message.get("role") == "tool":
+            pending.discard(message.get("tool_call_id"))
+    assert not pending, f"persisted state has unanswered tool_calls: {pending}"
+
+
+def test_invoke_saves_once_for_final_answer():
+    """A turn without tool calls persists exactly once."""
+    provider = MockLLMProvider(responses=["Hello!"])
+    agent = _persistence_agent(provider)
+
+    response = agent.invoke("Hi")
+
+    assert response.content == "Hello!"
+    assert len(agent.session_manager.saves) == 1
+
+    saved = agent.session_manager.saves[0]
+    assert saved[0]["role"] == "user"
+    assert saved[-1]["role"] == "assistant"
+    _assert_loadable(saved)
+
+
+def test_invoke_with_tool_saves_only_complete_states():
+    """The mid-turn save is gone: tool turns persist after tool results only."""
+    responses = ['TOOL_CALL:echo_tool:{"text": "hello_tool"}', "The tool said hello."]
+    provider = MockLLMProvider(responses=responses)
+    agent = _persistence_agent(provider, tools=[EchoTool()])
+    agent.tool_confirmation_callback = lambda display: (True, None)
+
+    response = agent.invoke("Use the tool")
+
+    assert response.content == "The tool said hello."
+
+    # One save after the tool results, one for the final answer.
+    assert len(agent.session_manager.saves) == 2
+    for saved in agent.session_manager.saves:
+        _assert_loadable(saved)
+    assert agent.session_manager.saves[0][-1]["role"] == "tool"
+
+
+async def test_ainvoke_saves_once_per_turn():
+    """The async path mirrors the sync save counts."""
+    provider = MockLLMProvider(responses=["Hello!"])
+    agent = _persistence_agent(provider)
+
+    response = await agent.ainvoke("Hi")
+
+    assert response.content == "Hello!"
+    assert len(agent.session_manager.saves) == 1
+
+    saved = agent.session_manager.saves[0]
+    assert saved[-1]["role"] == "assistant"
+    _assert_loadable(saved)
+
+
+async def test_ainvoke_with_tool_saves_only_complete_states():
+    responses = ['TOOL_CALL:echo_tool:{"text": "hello_tool"}', "The tool said hello."]
+    provider = MockLLMProvider(responses=responses)
+    agent = _persistence_agent(provider, tools=[EchoTool()])
+    agent.tool_confirmation_callback = lambda display: (True, None)
+
+    response = await agent.ainvoke("Use the tool")
+
+    assert response.content == "The tool said hello."
+    assert len(agent.session_manager.saves) == 2
+    for saved in agent.session_manager.saves:
+        _assert_loadable(saved)
+
+
+def test_rejected_tool_turn_is_saved_in_loadable_shape():
+    """Declining a tool persists the turn instead of leaving it dangling."""
+    provider = MockLLMProvider(responses=['TOOL_CALL:echo_tool:{"text": "x"}'])
+    agent = _persistence_agent(provider, tools=[EchoTool()])
+    agent.tool_confirmation_callback = lambda display: (False, "not now")
+
+    with pytest.raises(ToolExecutionRejected):
+        agent.invoke("Use the tool")
+
+    assert len(agent.session_manager.saves) == 1
+
+    saved = agent.session_manager.saves[0]
+    _assert_loadable(saved)
+    # The pending call is closed by a synthetic tool result and the user's
+    # rejection context is kept as the last message.
+    assert any(message["role"] == "tool" for message in saved)
+    assert saved[-1]["content"] == "not now"
+
+
+async def test_astream_saves_the_streamed_answer_once():
+    provider = MockLLMProvider(responses=["streamed answer"])
+    agent = _persistence_agent(provider)
+
+    chunks = [chunk async for chunk in agent.astream("Hi")]
+
+    assert "".join(chunk.content for chunk in chunks) == "streamed answer"
+    assert len(agent.session_manager.saves) == 1
+    assert agent.session_manager.saves[0][-1]["role"] == "assistant"
+    _assert_loadable(agent.session_manager.saves[0])
+
+
+async def test_astream_skips_save_when_tool_calls_are_pending():
+    """A streamed tool call must not be persisted without its results."""
+
+    class ToolCallStreamProvider(MockLLMProvider):
+        async def astream(self, messages, config=None):
+            self.calls.append(messages)
+            yield StreamChunk(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "function": {"name": "echo_tool", "arguments": {"text": "x"}},
+                    }
+                ],
+            )
+            yield StreamChunk(content="", finish_reason="tool_calls")
+
+    agent = _persistence_agent(ToolCallStreamProvider(), tools=[EchoTool()])
+
+    _ = [chunk async for chunk in agent.astream("Use the tool")]
+
+    assert agent.session_manager.saves == []
