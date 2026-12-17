@@ -835,14 +835,36 @@ uv run ruff check .
 
 ### Coding with AI
 
-This project includes a specialized skill for AI coding agents. When working with AI assistants on this codebase, they should use the `contributing-to-kader` skill located in [`.kader/skills/contributing-to-kader`](.kader/skills/contributing-to-kader). This skill provides AI agents with essential guidelines including:
+This project ships AI skills so coding agents get the right context on demand. There are two sets to know about:
+
+#### 1. Contributing to this repository — `contributing-to-kader`
+
+When working with AI assistants on this codebase, they should use the `contributing-to-kader` skill located in [`.kader/skills/contributing-to-kader`](.kader/skills/contributing-to-kader). This skill provides AI agents with essential guidelines including:
 
 - Core development rules (linting, formatting, testing)
 - Key commands for development workflow
 - Project structure overview
 - Best practices for contributing
 
-AI assistants can load this skill using the skills_tool to get specialized instructions for working with this project.
+#### 2. Developing with the Kader framework — the official [kader-skills](https://github.com/Kader-AI-hub/kader-skills) pack
+
+If you are building on top of Kader (agents, harnesses, tools, providers), have your AI assistant load the official [kader-skills](https://github.com/Kader-AI-hub/kader-skills) pack (also on [skills.sh](https://www.skills.sh/kader-ai-hub/kader-skills)), which teaches Kader's API on demand:
+
+| Skill | Covers |
+| ----- | ------ |
+| [`kader-core`](https://github.com/Kader-AI-hub/kader-skills/tree/main/skills/kader-core) | Providers, tool system, memory/sessions, callbacks, configuration (`~/.kader`, `settings.json`, env keys, agent YAML) |
+| [`kader-agents`](https://github.com/Kader-AI-hub/kader-skills/tree/main/skills/kader-agents) | `BaseAgent`/ReAct/Planning, Planner-Executor workflow, YAML sub-agents, special commands, the skills system |
+| [`kader-harness`](https://github.com/Kader-AI-hub/kader-skills/tree/main/skills/kader-harness) | `BaseHarness`, `HarnessUI` protocol, project `.kader` discovery, YAML harnesses, CLI reference |
+
+Install all three in one command (or individual skills with `--skill kader-core`, etc.):
+
+```bash
+npx skills add Kader-AI-hub/kader-skills
+```
+
+Skills install into `./.agents/skills/`, a directory Kader discovers automatically. Manual alternatives and per-skill installation are described in [Working with Agents](docs/working-with-agents.md#the-kader-skills-pack).
+
+AI assistants can load any installed skill with the `skills_tool` to get specialized instructions, and you can list loaded skills inside the CLI with `/skills`.
 
 ## License
 
