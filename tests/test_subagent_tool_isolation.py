@@ -276,3 +276,106 @@ def test_example_subagent_skills_resolve() -> None:
             assert loader.load_skill(skill_name) is not None, (
                 f"{config.name} declares unknown skill '{skill_name}'"
             )
+
+
+# ── The agent that actually runs ──────────────────────────────────────
+#
+# ``_build_tool_registry()`` is only half the story: the registry is handed
+# to a ReActAgent, whose BaseAgent.__init__ used to add an unrestricted
+# skills tool back on top whenever the registry had none. These tests build
+# the real agent, which is what the model actually sees.
+
+
+def _make_react_agent(agent_tool: AgentTool, registry):
+    """Build the worker exactly the way ``AgentTool.execute()`` builds it."""
+    return agent_tool._build_agent(registry, system_prompt="You are a worker.")
+
+
+def test_subagent_without_skills_has_no_skills_tool_at_runtime(
+    tmp_path: Path,
+) -> None:
+    skills = _make_skills(tmp_path / "skills", "alpha", "beta")
+    agent_tool = _subagent(tool_names=["grep"], skills_dirs=[skills])
+    registry = agent_tool._build_tool_registry()
+
+    assert "skills_tool" not in registry.names  # AgentTool's decision
+
+    worker = _make_react_agent(agent_tool, registry)
+
+    # BaseAgent must not put it back, and must not advertise skills either.
+    assert "skills_tool" not in worker._tool_registry.names
+    assert "skills_tool" not in worker.system_prompt
+    assert "alpha" not in worker.system_prompt
+    # The registry is used exactly as handed over — not copied, not extended.
+    assert worker._tool_registry is registry
+
+
+def test_restricted_skills_survive_construction(tmp_path: Path) -> None:
+    skills = _make_skills(tmp_path / "skills", "alpha", "beta")
+    agent_tool = _subagent(
+        tool_names=["grep"], skills_dirs=[skills], skill_names=["alpha"]
+    )
+    registry = agent_tool._build_tool_registry()
+    worker = _make_react_agent(agent_tool, registry)
+
+    skills_tool = worker._tool_registry.get("skills_tool")
+    assert skills_tool is not None
+    assert skills_tool.available_skill_names == ["alpha"]
+    assert skills_tool.execute(name="alpha")["name"] == "alpha"
+    assert "not found" in skills_tool.execute(name="beta")["error"]
+
+
+def test_executor_still_gets_every_skill_at_runtime(tmp_path: Path) -> None:
+    skills = _make_skills(tmp_path / "skills", "alpha", "beta")
+    executor = AgentTool(name="executor", skills_dirs=[skills])
+    registry = executor._build_tool_registry()
+    worker = _make_react_agent(executor, registry)
+
+    skills_tool = worker._tool_registry.get("skills_tool")
+    assert skills_tool is not None
+    assert skills_tool.available_skill_names == ["alpha", "beta"]
+
+
+def test_subagent_skills_are_scoped_to_the_harness_dirs(tmp_path: Path) -> None:
+    """A user-level skill must not reach a sub-agent with no grant."""
+    _make_skills(Path.home() / ".kader" / "skills", "user-level")
+    project_skills = _make_skills(tmp_path / "skills", "project-level")
+
+    agent_tool = _subagent(
+        tool_names=["grep"],
+        skills_dirs=[project_skills],
+        skill_names=["project-level"],
+    )
+    registry = agent_tool._build_tool_registry()
+    worker = _make_react_agent(agent_tool, registry)
+
+    skills_tool = worker._tool_registry.get("skills_tool")
+    assert skills_tool is not None
+    assert skills_tool.available_skill_names == ["project-level"]
+    assert "user-level" not in skills_tool.available_skill_names
+    assert "not found" in skills_tool.execute(name="user-level")["error"]
+
+
+def test_planner_keeps_skills_but_not_write_or_shell(tmp_path: Path) -> None:
+    """The planner keeps an unrestricted skills tool and read-only tools."""
+    skill_dir = Path.home() / ".kader" / "skills" / "alpha"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text("# alpha\n", encoding="utf-8")
+
+    from kader.workflows import PlannerExecutorWorkflow
+
+    workflow = PlannerExecutorWorkflow(
+        name="planner_skills_check",
+        interrupt_before_tool=False,
+        use_persistence=False,
+    )
+    tools_map = workflow.planner.tools_map
+
+    # Skills: allowed, and unrestricted for the orchestrator.
+    skills_tool = tools_map.get("skills_tool")
+    assert skills_tool is not None
+    assert "alpha" in skills_tool.available_skill_names
+
+    # Tools: read-only only — no write, no edit, no command execution.
+    for denied in ("write_file", "edit_file", "execute_command"):
+        assert denied not in tools_map, denied

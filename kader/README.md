@@ -1147,6 +1147,14 @@ print(f"Name: {config.name}")
 print(f"Objective: {config.objective}")
 ```
 
+> **Isolation is enforced at runtime.** `tools:` is a strict allowlist and
+> `skills:` governs the agent that actually runs: the sub-agent's worker is
+> built with `inject_skills=False`, so nothing adds an unrestricted skills tool
+> back on top of the registry the `AgentTool` produced. `skills:` absent means
+> the sub-agent has no skills tool at all. The planner is the opposite by
+> design — it keeps an unrestricted skills tool, alongside read-only file tools
+> and no write or shell tool.
+
 #### Subagent Discovery
 
 Subagents follow the same priority pattern as skills:

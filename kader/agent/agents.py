@@ -36,6 +36,7 @@ class ReActAgent(BaseAgent):
         direct_execution_callback: Optional[callable] = None,
         tool_execution_result_callback: Optional[callable] = None,
         skills_dirs: Optional[list[Path]] = None,
+        inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
     ) -> None:
         # Resolve tools for prompt context if necessary
@@ -76,6 +77,7 @@ class ReActAgent(BaseAgent):
             direct_execution_callback=direct_execution_callback,
             tool_execution_result_callback=tool_execution_result_callback,
             skills_dirs=skills_dirs,
+            inject_skills=inject_skills,
             callbacks=callbacks,
         )
 
@@ -103,6 +105,7 @@ class PlanningAgent(BaseAgent):
         direct_execution_callback: Optional[callable] = None,
         tool_execution_result_callback: Optional[callable] = None,
         skills_dirs: Optional[list[Path]] = None,
+        inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
     ) -> None:
         # Ensure TodoTool is available
@@ -140,5 +143,6 @@ class PlanningAgent(BaseAgent):
             direct_execution_callback=direct_execution_callback,
             tool_execution_result_callback=tool_execution_result_callback,
             skills_dirs=skills_dirs,
+            inject_skills=inject_skills,
             callbacks=callbacks,
         )

@@ -45,6 +45,8 @@ response = await agent.ainvoke("What is asyncio?")
 | `use_persistence` | bool | Enable session saving |
 | `interrupt_before_tool` | bool | Confirm before tool execution |
 | `retry_attempts` | int | Number of retry attempts |
+| `skills_dirs` | list[Path] | Skill directories to discover skills from |
+| `inject_skills` | bool | Whether this agent adds its own `SkillsTool` and lists the skills in its prompt (default `True`; `False` when the caller has already decided the agent's skills, which is how `AgentTool` builds sub-agents) |
 
 ### ReActAgent
 

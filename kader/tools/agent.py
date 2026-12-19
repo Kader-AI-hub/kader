@@ -6,7 +6,7 @@ Allows spawning sub-agents to execute specific tasks with isolated memory contex
 
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
 from loguru import logger
 
@@ -27,6 +27,9 @@ from .base import (
     ToolExecutionRejected,
     ToolRegistry,
 )
+
+if TYPE_CHECKING:
+    from kader.agent.agents import ReActAgent
 
 
 def get_cached_default_registry():
@@ -368,6 +371,50 @@ class AgentTool(BaseTool[str]):
 
         return registry
 
+    def _build_agent(
+        self,
+        tools: ToolRegistry,
+        system_prompt: Any,
+        memory: Any = None,
+    ) -> "ReActAgent":
+        """Build the sub-agent worker for *tools*.
+
+        The registry handed in is the one :meth:`_build_tool_registry` built and
+        is used exactly as given: ``inject_skills=False`` stops ``BaseAgent``
+        from putting an unrestricted skills tool back on top of a registry
+        where skills were deliberately withheld or restricted, and
+        ``skills_dirs`` keeps the agent's view of the skills in step with the
+        tool it builds.
+
+        Args:
+            tools: The registry this agent is allowed to use.
+            system_prompt: Prompt for the worker (executor or command prompt).
+            memory: Isolated memory for this execution. ``None`` builds a fresh
+                sliding-window manager.
+
+        Returns:
+            A worker agent that has not been given anything extra.
+        """
+        # Imported here to avoid a circular import (kader.agent imports
+        # kader.tools, which imports this module).
+        from kader.agent.agents import ReActAgent
+
+        return ReActAgent(
+            name=f"{self.name}_worker",
+            tools=tools,
+            system_prompt=system_prompt,
+            provider=self._provider,
+            memory=memory,
+            model_name=self._model_name,
+            interrupt_before_tool=self._interrupt_before_tool,
+            tool_confirmation_callback=self._tool_confirmation_callback,
+            direct_execution_callback=self._direct_execution_callback,
+            tool_execution_result_callback=self._tool_execution_result_callback,
+            skills_dirs=self._skills_dirs,
+            inject_skills=False,
+            callbacks=self._callbacks,
+        )
+
     def execute(self, task: str, context: str) -> str:
         """
         Execute a task using a ReActAgent with isolated memory.
@@ -383,9 +430,6 @@ class AgentTool(BaseTool[str]):
         Returns:
             A summary of what the agent accomplished.
         """
-        # Import here to avoid circular imports
-        from kader.agent.agents import ReActAgent
-
         # Create a fresh memory manager for isolated context
         # Persistence: ~/.kader/memory/sessions/<main-session-id>/executors/<agent-name>-<id>.json
         execution_id = str(uuid.uuid4())
@@ -448,19 +492,7 @@ class AgentTool(BaseTool[str]):
             system_prompt = ExecutorAgentPrompt(tools=tools.tools)
 
         # Create the ReActAgent with separate memory and executor prompt
-        agent = ReActAgent(
-            name=f"{self.name}_worker",
-            tools=tools,
-            system_prompt=system_prompt,
-            provider=self._provider,
-            memory=memory,
-            model_name=self._model_name,
-            interrupt_before_tool=self._interrupt_before_tool,
-            tool_confirmation_callback=self._tool_confirmation_callback,
-            direct_execution_callback=self._direct_execution_callback,
-            tool_execution_result_callback=self._tool_execution_result_callback,
-            callbacks=self._callbacks,
-        )
+        agent = self._build_agent(tools, system_prompt, memory)
 
         try:
             # Invoke the agent with the task
@@ -547,9 +579,6 @@ class AgentTool(BaseTool[str]):
         Returns:
             A summary of what the agent accomplished.
         """
-        # Import here to avoid circular imports
-        from kader.agent.agents import ReActAgent
-
         # Create a fresh memory manager for isolated context
         # Persistence: ~/.kader/memory/sessions/<main-session-id>/executors/<agent-name>-<id>.json
         execution_id = str(uuid.uuid4())
@@ -612,19 +641,7 @@ class AgentTool(BaseTool[str]):
             system_prompt = ExecutorAgentPrompt(tools=tools.tools)
 
         # Create the ReActAgent with separate memory and executor prompt
-        agent = ReActAgent(
-            name=f"{self.name}_worker",
-            tools=tools,
-            system_prompt=system_prompt,
-            provider=self._provider,
-            memory=memory,
-            model_name=self._model_name,
-            interrupt_before_tool=self._interrupt_before_tool,
-            tool_confirmation_callback=self._tool_confirmation_callback,
-            direct_execution_callback=self._direct_execution_callback,
-            tool_execution_result_callback=self._tool_execution_result_callback,
-            callbacks=self._callbacks,
-        )
+        agent = self._build_agent(tools, system_prompt, memory)
 
         try:
             # Invoke the agent asynchronously

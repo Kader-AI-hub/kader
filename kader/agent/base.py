@@ -68,6 +68,7 @@ class BaseAgent:
         enable_compression: bool = True,
         compression_config: Optional[CompressionConfig] = None,
         skills_dirs: Optional[list[Path]] = None,
+        inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
     ) -> None:
         """
@@ -89,6 +90,13 @@ class BaseAgent:
                 Returns (should_execute, user_elaboration_if_declined).
             enable_compression: If True, compresses tool outputs to reduce token usage (default: True).
             compression_config: Optional custom compression configuration. If None, uses default rules.
+            inject_skills: Whether this agent adds its own skills tooling. When
+                True (the default) a ``SkillsTool`` exposing every discovered
+                skill is registered if the registry has none, and the skill
+                list is appended to the system prompt. Set it to False when the
+                caller has already decided this agent's skills — ``AgentTool``
+                builds a sub-agent's registry itself — so that decision is not
+                overridden here and the registry is used exactly as given.
             callbacks: Optional list of callback instances for tool execution events.
         """
         self.name = name
@@ -101,6 +109,7 @@ class BaseAgent:
         self.direct_execution_callback = direct_execution_callback
         self.tool_execution_result_callback = tool_execution_result_callback
         self.callbacks = callbacks or []
+        self._inject_skills = inject_skills
 
         # Compression Configuration
         self.enable_compression = enable_compression
@@ -291,7 +300,17 @@ class BaseAgent:
         pass
 
     def _inject_into_system_prompt(self) -> None:
-        """Inject skills info into the system prompt and register skills tool if needed."""
+        """Inject skills info into the system prompt and register skills tool if needed.
+
+        When ``inject_skills`` is False the caller has already decided this
+        agent's skills tooling — ``AgentTool`` builds a sub-agent's registry
+        itself, including the "no skills at all" case — so neither a tool nor
+        the skills listing is added here. The registry is used exactly as
+        given.
+        """
+        if not self._inject_skills:
+            return
+
         # Register skills tool if skills exist and not already registered
         if (
             self._skills_description
