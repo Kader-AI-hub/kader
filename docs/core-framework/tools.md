@@ -246,6 +246,13 @@ does the same for direct construction. An empty list keeps the full standard
 set. Skills are configured only through `skill_names` (`None` exposes every
 skill, which is what the general-purpose `executor` and `/command` agents get).
 
+`AgentTool` also builds the worker itself (`AgentTool._build_agent`), passing
+`inject_skills=False`. That matters because `BaseAgent.__init__` would
+otherwise register an unrestricted `SkillsTool` — and append the full skills
+list to the prompt — whenever the registry had none, which silently undid
+`skills: absent = none`. With the flag off, the registry the `AgentTool`
+built is the registry the agent runs with, exactly as given.
+
 `PlannerExecutorWorkflow` does this for you: it hands its own custom tools
 (`custom_tools` = planner + executor tools **plus** tools targeted at
 `"subagent"`, deduped) to every sub-agent it creates, so a sub-agent YAML can

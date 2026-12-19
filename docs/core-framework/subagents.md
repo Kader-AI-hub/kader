@@ -107,8 +107,21 @@ only ever read from, so tools attached to one agent never leak into others.
   custom tools named by the allowlist rule above.
 - `skills:` absent → no skills tool; `skills: [name, …]` → a skills tool that
   can only load those skills (unknown names are ignored).
+- That decision is **final at runtime**: the worker is built with
+  `inject_skills=False`, so `BaseAgent` never adds an unrestricted skills tool
+  back on top of a registry where skills were withheld or restricted, and never
+  advertises skills in the sub-agent's prompt. "Absent means none" holds for the
+  agent the model actually talks to, not just for the registry the `AgentTool`
+  builds.
+- Skills are scoped to the harness' skill directories — a user-level
+  `~/.kader/skills` skill is not reachable by a sub-agent that was not granted
+  it.
 - The built-in general-purpose `executor` and `/command` agents have no
   allowlist: they keep the full standard tool set and every skill.
+- The planner is different from its sub-agents by design: it gets an
+  unrestricted skills tool plus read-only file tools (`read_file`,
+  `read_directory`, `glob`, `grep`) and the TODO tool — never `write_file`,
+  `edit_file` or `execute_command`.
 
 ### Discovery & Registration
 
