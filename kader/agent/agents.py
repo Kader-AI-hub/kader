@@ -5,7 +5,7 @@ Specific Agent Implementations.
 from pathlib import Path
 from typing import Optional, Union
 
-from kader.agent.base import BaseAgent
+from kader.agent.base import DEFAULT_MAX_TURNS, BaseAgent
 from kader.callbacks import BaseCallback
 from kader.memory import ConversationManager
 from kader.prompts import PlanningAgentPrompt, PromptBase, ReActAgentPrompt
@@ -38,6 +38,7 @@ class ReActAgent(BaseAgent):
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> None:
         # Resolve tools for prompt context if necessary
         # The base agent handles tool registration, but for the prompt template
@@ -79,6 +80,7 @@ class ReActAgent(BaseAgent):
             skills_dirs=skills_dirs,
             inject_skills=inject_skills,
             callbacks=callbacks,
+            max_turns=max_turns,
         )
 
 
@@ -107,6 +109,7 @@ class PlanningAgent(BaseAgent):
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> None:
         # Ensure TodoTool is available
         _todo_tool = TodoTool()
@@ -145,4 +148,5 @@ class PlanningAgent(BaseAgent):
             skills_dirs=skills_dirs,
             inject_skills=inject_skills,
             callbacks=callbacks,
+            max_turns=max_turns,
         )
