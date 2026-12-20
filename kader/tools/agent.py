@@ -183,6 +183,7 @@ class AgentTool(BaseTool[str]):
         custom_tools: Optional[list[BaseTool]] = None,
         restrict_tools: bool = False,
         skill_names: Optional[list[str]] = None,
+        max_turns: Optional[int] = None,
     ) -> None:
         """
         Initialize the AgentTool.
@@ -217,6 +218,8 @@ class AgentTool(BaseTool[str]):
                 list exposes none, and a list restricts the skills tool to
                 those names. Skills are configured here, not through
                 ``custom_tools``.
+            max_turns: Turn budget for the sub-agent's tool loop. ``None``
+                keeps the agent default (``DEFAULT_MAX_TURNS``).
         """
         super().__init__(
             name=name,
@@ -252,6 +255,7 @@ class AgentTool(BaseTool[str]):
         self._custom_tools = custom_tools or []
         self._restrict_tools = restrict_tools
         self._skill_names = list(skill_names) if skill_names is not None else None
+        self._max_turns = max_turns
 
         # Compression Configuration
         self._enable_compression = enable_compression
@@ -398,6 +402,7 @@ class AgentTool(BaseTool[str]):
         # Imported here to avoid a circular import (kader.agent imports
         # kader.tools, which imports this module).
         from kader.agent.agents import ReActAgent
+        from kader.agent.base import DEFAULT_MAX_TURNS
 
         return ReActAgent(
             name=f"{self.name}_worker",
@@ -413,6 +418,12 @@ class AgentTool(BaseTool[str]):
             skills_dirs=self._skills_dirs,
             inject_skills=False,
             callbacks=self._callbacks,
+            # None means "no override declared" — fall back to the agent
+            # default so settings/harness/sub-agent YAML stay the only
+            # sources of a turn budget.
+            max_turns=(
+                self._max_turns if self._max_turns is not None else DEFAULT_MAX_TURNS
+            ),
         )
 
     def execute(self, task: str, context: str) -> str:
@@ -514,16 +525,21 @@ class AgentTool(BaseTool[str]):
                     relative_path = f"{self.name}-{execution_id}/checkpoint.md"
                     aggregator.aggregate(relative_path, subagent_name=self.name)
 
-                # Append the agent's response to the checkpoint content if it exists
+                # Append the agent's response to the checkpoint content. The
+                # agent always produces an answer — an exhausted run ends with
+                # a summary of what was accomplished — so any content here is
+                # a real final answer and is surfaced to the caller.
                 response_content = None
-                if hasattr(response, "content"):
+                if response is None:
+                    response_content = "[no response produced]"
+                elif hasattr(response, "content"):
                     response_content = str(response.content)
                 elif isinstance(response, dict):
                     response_content = str(response.get("content", str(response)))
                 else:
                     response_content = str(response)
 
-                if response_content and response_content != "None":
+                if response_content:
                     checkpoint_content += f"\n\nResponse:\n{response_content}"
 
                 # Compress output if compression is enabled
@@ -665,16 +681,21 @@ class AgentTool(BaseTool[str]):
                     relative_path = f"{self.name}-{execution_id}/checkpoint.md"
                     await aggregator.aaggregate(relative_path, subagent_name=self.name)
 
-                # Append the agent's response to the checkpoint content if it exists
+                # Append the agent's response to the checkpoint content. The
+                # agent always produces an answer — an exhausted run ends with
+                # a summary of what was accomplished — so any content here is
+                # a real final answer and is surfaced to the caller.
                 response_content = None
-                if hasattr(response, "content"):
+                if response is None:
+                    response_content = "[no response produced]"
+                elif hasattr(response, "content"):
                     response_content = str(response.content)
                 elif isinstance(response, dict):
                     response_content = str(response.get("content", str(response)))
                 else:
                     response_content = str(response)
 
-                if response_content and response_content != "None":
+                if response_content:
                     checkpoint_content += f"\n\nResponse:\n{response_content}"
 
                 # Compress output if compression is enabled
@@ -736,6 +757,7 @@ class AgentTool(BaseTool[str]):
         callbacks: Optional[list] = None,
         available_tools: Optional[list[BaseTool]] = None,
         skill_names: Optional[list[str]] = None,
+        max_turns: Optional[int] = None,
     ) -> "AgentTool":
         """
         Create an AgentTool from a SubagentConfig.
@@ -765,6 +787,8 @@ class AgentTool(BaseTool[str]):
             skill_names: Skills the sub-agent may load. Absent/empty means no
                 skills at all; only agents built directly (the general
                 executor, ``/command`` agents) get every skill automatically.
+            max_turns: Turn budget declared in the sub-agent's YAML. ``None``
+                means the sub-agent inherits the workflow/harness budget.
 
         Returns:
             Configured AgentTool instance.
@@ -813,6 +837,7 @@ class AgentTool(BaseTool[str]):
             # exactly those tools and nothing else.
             restrict_tools=bool(tool_names),
             skill_names=skill_names or [],
+            max_turns=max_turns,
         )
 
     def get_interruption_message(self, task: str, **kwargs: Any) -> str:
