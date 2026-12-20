@@ -139,7 +139,8 @@ Each agent is one block holding its provider, model and thinking effort:
   "tools": [],
   "subagents": [],
   "use_persistence": false,
-  "interrupt_before_tool": true
+  "interrupt_before_tool": true,
+  "max_turns": 10
 }
 ```
 
@@ -153,6 +154,13 @@ Each agent is one block holding its provider, model and thinking effort:
 | `subagents` | List of user-level subagents to enable | `[]` |
 | `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
 | `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
+| `max_turns` | LLM iterations allowed in an agent's tool loop before the run is closed with a "max turns reached" summary (when a harness or sub-agent does not set it) | `10` |
+
+`max_turns` must be a positive integer; a bad value is ignored with a warning
+and the previous default is kept. Precedence, highest first: a sub-agent's own
+YAML `max_turns` (that sub-agent only) → harness YAML / harness class attribute
+(planner and all sub-agents) → this `settings.json` value → `10`. See
+[Agents — Turn Limits and Exhaustion](core-framework/agents.md#turn-limits-and-exhaustion).
 
 ### Thinking effort
 
@@ -192,7 +200,7 @@ Settings are updated automatically when switching models via the `/models` CLI c
 
 !!! note "Harness overrides"
     A harness may pin these values in code or in a harness YAML file —
-    `use_persistence`, `interrupt_before_tool`, the `main_agent` /
+    `use_persistence`, `interrupt_before_tool`, `max_turns`, the `main_agent` /
     `sub_agent` blocks and their legacy `main_agent_provider` /
     `main_agent_model` / `sub_agent_provider` / `sub_agent_model`
     shorthands. An explicit programmatic value always wins over
