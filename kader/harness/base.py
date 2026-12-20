@@ -59,6 +59,7 @@ from .ui import HarnessUI
 _OVERRIDABLE_ATTRS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
+    "max_turns",
     "main_agent",
     "sub_agent",
     "main_agent_provider",
@@ -82,6 +83,11 @@ class BaseHarness:
             set on a subclass or instance overrides the settings value.
         interrupt_before_tool: Whether tools require user confirmation.
             ``None`` (the default) means "take it from settings.json".
+        max_turns: Turn budget for the agent tool loop. ``None`` (the default)
+            means "take it from settings.json"; a value declared on the harness
+            class or in harness YAML wins over settings.json and is given to
+            the planner and to every sub-agent, which may still override it
+            with their own YAML ``max_turns``.
         main_agent_provider: Planner provider. ``None`` = from settings.json.
         main_agent_model: Planner model. ``None`` = from settings.json.
         sub_agent_provider: Executor provider. ``None`` = from settings.json.
@@ -120,6 +126,7 @@ class BaseHarness:
     executor_names: list[str] = ["executor"]
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
+    max_turns: int | None = None
     main_agent_provider: str | None = None
     main_agent_model: str | None = None
     sub_agent_provider: str | None = None
@@ -369,6 +376,7 @@ class BaseHarness:
             enabled_subagents=enabled_subagents,
             subagents_dirs=self._subagents_dirs(),
             skills_dirs=self._skills_dirs(),
+            max_turns=self.max_turns,
         )
 
         if not self._current_session_id:
@@ -1126,6 +1134,9 @@ class BaseHarness:
                 tool_execution_result_callback=ui.tool_execution_result,
                 custom_system_prompt=command.content,
                 callbacks=callbacks,
+                # Commands have no YAML of their own: they follow the
+                # harness/settings budget.
+                max_turns=self.max_turns,
             )
 
             result = await agent_tool.aexecute(

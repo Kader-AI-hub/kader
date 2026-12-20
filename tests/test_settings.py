@@ -219,8 +219,10 @@ class TestLoadSaveSettings:
             "subagents",
             "use_persistence",
             "interrupt_before_tool",
+            "max_turns",
         }
         assert set(data.keys()) == expected_keys
+        assert data["max_turns"] == 10
 
 
 # ── AgentModelSpec (the per-agent block) ─────────────────────────────

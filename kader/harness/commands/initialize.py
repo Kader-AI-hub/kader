@@ -70,6 +70,8 @@ class InitializeCommand(BaseCommand):
                 callbacks=[self.app._subagent_tracker]
                 if self.app._subagent_tracker
                 else [],
+                # Follow the harness/settings turn budget, like /command agents.
+                max_turns=self.app.max_turns,
             )
 
             if self.app._current_session_id:
