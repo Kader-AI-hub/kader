@@ -61,6 +61,28 @@ class ToolExecutionRejected(Exception):
         super().__init__(self.message)
 
 
+class MaxTurnsExceeded(Exception):
+    """Raised when an agent uses up its turn budget without a final answer.
+
+    The agent loop ends a turn each time the model calls tools. If the model
+    is still calling tools when ``max_turns`` is reached, there is no final
+    response to return, so the agent raises this instead of returning ``None``.
+
+    Attributes:
+        max_turns: The turn limit that was reached.
+        agent_name: Name of the agent that ran out of turns, if known.
+    """
+
+    def __init__(self, max_turns: int, agent_name: str | None = None) -> None:
+        self.max_turns = max_turns
+        self.agent_name = agent_name
+        who = f"Agent '{agent_name}'" if agent_name else "Agent"
+        super().__init__(
+            f"{who} reached its limit of {max_turns} turns "
+            "without producing a final response."
+        )
+
+
 @dataclass
 class ParameterSchema:
     """Schema for a single tool parameter."""

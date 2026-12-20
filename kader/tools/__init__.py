@@ -16,13 +16,14 @@ from .base import (
     # Core classes
     BaseTool,
     FunctionTool,
+    # Exceptions
+    MaxTurnsExceeded,
     ParameterSchema,
     # Type aliases
     ParameterType,
     ToolCall,
     # Enums
     ToolCategory,
-    # Exceptions
     ToolExecutionRejected,
     ToolRegistry,
     ToolResult,
@@ -131,6 +132,7 @@ __all__ = [
     # Enums
     "ToolCategory",
     # Exceptions
+    "MaxTurnsExceeded",
     "ToolExecutionRejected",
     # Decorator
     "tool",

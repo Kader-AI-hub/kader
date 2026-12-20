@@ -38,6 +38,7 @@ class ReActAgent(BaseAgent):
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = 10,
     ) -> None:
         # Resolve tools for prompt context if necessary
         # The base agent handles tool registration, but for the prompt template
@@ -79,6 +80,7 @@ class ReActAgent(BaseAgent):
             skills_dirs=skills_dirs,
             inject_skills=inject_skills,
             callbacks=callbacks,
+            max_turns=max_turns,
         )
 
 
@@ -107,6 +109,7 @@ class PlanningAgent(BaseAgent):
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = 10,
     ) -> None:
         # Ensure TodoTool is available
         _todo_tool = TodoTool()
@@ -145,4 +148,5 @@ class PlanningAgent(BaseAgent):
             skills_dirs=skills_dirs,
             inject_skills=inject_skills,
             callbacks=callbacks,
+            max_turns=max_turns,
         )

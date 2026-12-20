@@ -22,6 +22,7 @@ from kader.utils import Checkpointer, ContextAggregator
 
 from .base import (
     BaseTool,
+    MaxTurnsExceeded,
     ParameterSchema,
     ToolCategory,
     ToolExecutionRejected,
@@ -183,6 +184,7 @@ class AgentTool(BaseTool[str]):
         custom_tools: Optional[list[BaseTool]] = None,
         restrict_tools: bool = False,
         skill_names: Optional[list[str]] = None,
+        max_turns: Optional[int] = None,
     ) -> None:
         """
         Initialize the AgentTool.
@@ -217,6 +219,9 @@ class AgentTool(BaseTool[str]):
                 list exposes none, and a list restricts the skills tool to
                 those names. Skills are configured here, not through
                 ``custom_tools``.
+            max_turns: Cap on LLM turns per sub-agent run. ``None`` keeps the
+                ``BaseAgent`` default. When the cap is hit the tool returns a
+                ``[MAX TURNS]`` message instead of an answer.
         """
         super().__init__(
             name=name,
@@ -251,6 +256,7 @@ class AgentTool(BaseTool[str]):
         self._callbacks = callbacks or []
         self._custom_tools = custom_tools or []
         self._restrict_tools = restrict_tools
+        self._max_turns = max_turns
         self._skill_names = list(skill_names) if skill_names is not None else None
 
         # Compression Configuration
@@ -399,6 +405,10 @@ class AgentTool(BaseTool[str]):
         # kader.tools, which imports this module).
         from kader.agent.agents import ReActAgent
 
+        extra: dict[str, Any] = {}
+        if self._max_turns is not None:
+            extra["max_turns"] = self._max_turns
+
         return ReActAgent(
             name=f"{self.name}_worker",
             tools=tools,
@@ -413,6 +423,7 @@ class AgentTool(BaseTool[str]):
             skills_dirs=self._skills_dirs,
             inject_skills=False,
             callbacks=self._callbacks,
+            **extra,
         )
 
     def execute(self, task: str, context: str) -> str:
@@ -559,6 +570,13 @@ class AgentTool(BaseTool[str]):
                 "[REJECTED] The user rejected the tool execution for this "
                 "sub-agent. The execution has been stopped. Please wait for "
                 "additional context from the user before proceeding."
+            )
+
+        except MaxTurnsExceeded as exc:
+            return (
+                f"[MAX TURNS] The sub-agent stopped after {exc.max_turns} turns "
+                "without producing a final answer. Its partial progress is "
+                "not a result: split the task into smaller steps or retry."
             )
 
         except Exception as e:
@@ -712,6 +730,13 @@ class AgentTool(BaseTool[str]):
                 "additional context from the user before proceeding."
             )
 
+        except MaxTurnsExceeded as exc:
+            return (
+                f"[MAX TURNS] The sub-agent stopped after {exc.max_turns} turns "
+                "without producing a final answer. Its partial progress is "
+                "not a result: split the task into smaller steps or retry."
+            )
+
         except Exception as e:
             return f"Agent execution failed: {str(e)}"
 
@@ -736,6 +761,7 @@ class AgentTool(BaseTool[str]):
         callbacks: Optional[list] = None,
         available_tools: Optional[list[BaseTool]] = None,
         skill_names: Optional[list[str]] = None,
+        max_turns: Optional[int] = None,
     ) -> "AgentTool":
         """
         Create an AgentTool from a SubagentConfig.
@@ -765,6 +791,7 @@ class AgentTool(BaseTool[str]):
             skill_names: Skills the sub-agent may load. Absent/empty means no
                 skills at all; only agents built directly (the general
                 executor, ``/command`` agents) get every skill automatically.
+            max_turns: Cap on LLM turns per run. ``None`` keeps the default.
 
         Returns:
             Configured AgentTool instance.
@@ -813,6 +840,7 @@ class AgentTool(BaseTool[str]):
             # exactly those tools and nothing else.
             restrict_tools=bool(tool_names),
             skill_names=skill_names or [],
+            max_turns=max_turns,
         )
 
     def get_interruption_message(self, task: str, **kwargs: Any) -> str:

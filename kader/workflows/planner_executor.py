@@ -262,6 +262,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 callbacks=self.callbacks,
                 available_tools=self.custom_tools,
                 skill_names=config.skills,
+                max_turns=config.max_turns,
             )
             try:
                 registry.register(agent_tool)
@@ -384,10 +385,12 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         # 3. Update todo status as tasks complete
         # 4. Continue until all tasks are done
 
-        response = self._planner.invoke(task)
-
-        # Create checkpoint after execution completes
-        self._create_checkpoint()
+        try:
+            response = self._planner.invoke(task)
+        finally:
+            # Checkpoint even when the planner runs out of turns
+            # (MaxTurnsExceeded propagates to the caller after this).
+            self._create_checkpoint()
 
         # Extract content from response
         if hasattr(response, "content"):
@@ -407,10 +410,12 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         Returns:
             Final response from the planner summarizing completed work.
         """
-        response = await self._planner.ainvoke(task)
-
-        # Create checkpoint after execution completes
-        await self._acreate_checkpoint()
+        try:
+            response = await self._planner.ainvoke(task)
+        finally:
+            # Checkpoint even when the planner runs out of turns
+            # (MaxTurnsExceeded propagates to the caller after this).
+            await self._acreate_checkpoint()
 
         if hasattr(response, "content"):
             return str(response.content)

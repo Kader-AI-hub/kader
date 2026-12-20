@@ -588,3 +588,31 @@ class TestKaderSettingsSubagentsMigration:
         assert len(restored.subagents) == 2
         names = {s["name"] for s in restored.subagents}
         assert names == {"reviewer", "builder"}
+
+
+class TestSubagentMaxTurns:
+    """The optional ``max_turns`` field in subagent YAML."""
+
+    @staticmethod
+    def _write(base_dir: Path, **extra) -> None:
+        data = {"name": "capped", "objective": "o", "system_prompt": "p", **extra}
+        (base_dir / "capped.yaml").write_text(yaml.dump(data), encoding="utf-8")
+
+    def test_max_turns_defaults_to_none(self, tmp_path):
+        self._write(tmp_path)
+        config = SubagentLoader([tmp_path]).load_subagent("capped")
+        assert config is not None
+        assert config.max_turns is None
+
+    def test_max_turns_is_loaded(self, tmp_path):
+        self._write(tmp_path, max_turns=25)
+        config = SubagentLoader([tmp_path]).load_subagent("capped")
+        assert config is not None
+        assert config.max_turns == 25
+
+    def test_invalid_max_turns_is_ignored(self, tmp_path):
+        for bad in (0, -3, "ten", True, 2.5):
+            self._write(tmp_path, max_turns=bad)
+            config = SubagentLoader([tmp_path]).load_subagent("capped")
+            assert config is not None
+            assert config.max_turns is None, bad

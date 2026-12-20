@@ -47,6 +47,25 @@ response = await agent.ainvoke("What is asyncio?")
 | `retry_attempts` | int | Number of retry attempts |
 | `skills_dirs` | list[Path] | Skill directories to discover skills from |
 | `inject_skills` | bool | Whether this agent adds its own `SkillsTool` and lists the skills in its prompt (default `True`; `False` when the caller has already decided the agent's skills, which is how `AgentTool` builds sub-agents) |
+| `max_turns` | int | Maximum LLM turns per `invoke`/`ainvoke` call (default `10`, must be at least 1). See [Turn limit](#turn-limit) |
+
+### Turn limit
+
+Every turn that ends in tool calls counts against `max_turns`. If the limit is reached before the model gives a final answer, the agent logs a warning and raises `MaxTurnsExceeded` instead of returning `None`:
+
+```python
+from kader.agent import ReActAgent
+from kader.tools import MaxTurnsExceeded
+
+agent = ReActAgent(name="worker", tools=registry, provider=provider, max_turns=25)
+
+try:
+    response = agent.invoke("Refactor the module")
+except MaxTurnsExceeded as exc:
+    print(f"Stopped after {exc.max_turns} turns")
+```
+
+The session is saved as it stood when the limit was hit. `PlannerExecutorWorkflow.run`/`arun` still write their checkpoint before the exception propagates, and an `AgentTool` returns a `[MAX TURNS]` message to the planner rather than failing.
 
 ### ReActAgent
 

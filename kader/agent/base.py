@@ -8,9 +8,10 @@ with tools, memory, and LLM provider integration.
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, Optional, Union
+from typing import Any, AsyncIterator, Iterator, NoReturn, Optional, Union
 
 import yaml
+from loguru import logger
 from tenacity import RetryError, stop_after_attempt, wait_exponential
 
 from kader.callbacks import BaseCallback, CallbackContext, CallbackEvent
@@ -70,6 +71,7 @@ class BaseAgent:
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = 10,
     ) -> None:
         """
         Initialize the Base Agent.
@@ -98,7 +100,13 @@ class BaseAgent:
                 builds a sub-agent's registry itself — so that decision is not
                 overridden here and the registry is used exactly as given.
             callbacks: Optional list of callback instances for tool execution events.
+            max_turns: Maximum number of LLM turns per invocation (default: 10).
+                A turn that ends in tool calls counts; if the limit is reached
+                before a final response, MaxTurnsExceeded is raised.
         """
+        if max_turns < 1:
+            raise ValueError(f"max_turns must be at least 1, got {max_turns}")
+        self.max_turns = max_turns
         self.name = name
         self.system_prompt = system_prompt
         self.retry_attempts = retry_attempts
@@ -912,6 +920,23 @@ class BaseAgent:
 
         return tool_messages
 
+    def _raise_max_turns_exceeded(self) -> NoReturn:
+        """Log and raise when the loop ends without a final response.
+
+        The session was already saved after the last tool results, so the
+        persisted conversation is left as it stood when the budget ran out.
+        """
+        from kader.tools.base import MaxTurnsExceeded
+
+        logger.warning(
+            "Agent '{}' reached its limit of {} turns without a final response "
+            "(session: {})",
+            self.name,
+            self.max_turns,
+            self.session_id,
+        )
+        raise MaxTurnsExceeded(self.max_turns, agent_name=self.name)
+
     # -------------------------------------------------------------------------
     # Synchronous Methods
     # -------------------------------------------------------------------------
@@ -944,7 +969,7 @@ class BaseAgent:
         final_response = None
 
         # Main Agent Loop (Limit turns to avoid infinite loops)
-        max_turns = 10
+        max_turns = self.max_turns
         current_turn = 0
 
         while current_turn < max_turns:
@@ -1104,6 +1129,9 @@ class BaseAgent:
         # Invoke agent end callbacks
         self._invoke_agent_end_callbacks()
 
+        if final_response is None:
+            self._raise_max_turns_exceeded()
+
         return final_response
 
     def stream(
@@ -1176,7 +1204,7 @@ class BaseAgent:
             reraise=True,
         )
 
-        max_turns = 10
+        max_turns = self.max_turns
         current_turn = 0
         final_response = None
 
@@ -1324,6 +1352,9 @@ class BaseAgent:
 
         # Invoke agent end callbacks
         await self._ainvoke_agent_end_callbacks()
+
+        if final_response is None:
+            self._raise_max_turns_exceeded()
 
         return final_response
 

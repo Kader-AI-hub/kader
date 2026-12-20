@@ -475,3 +475,159 @@ async def test_astream_skips_save_when_tool_calls_are_pending():
     _ = [chunk async for chunk in agent.astream("Use the tool")]
 
     assert agent.session_manager.saves == []
+
+
+# --- max_turns / turn-limit exhaustion ---
+
+_ECHO_CALL = 'TOOL_CALL:echo_tool:{"text": "again"}'
+
+
+def _turn_limited_agent(responses, max_turns=None):
+    kwargs = {} if max_turns is None else {"max_turns": max_turns}
+    provider = MockLLMProvider(responses=responses)
+    agent = BaseAgent(
+        name="limited",
+        system_prompt="Sys",
+        tools=[EchoTool()],
+        provider=provider,
+        retry_attempts=1,
+        interrupt_before_tool=False,
+        **kwargs,
+    )
+    return agent, provider
+
+
+def test_max_turns_defaults_to_ten():
+    agent, _ = _turn_limited_agent(["done"])
+    assert agent.max_turns == 10
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_max_turns_must_be_positive(bad):
+    with pytest.raises(ValueError):
+        BaseAgent(
+            name="bad", system_prompt="Sys", provider=MockLLMProvider(), max_turns=bad
+        )
+
+
+def test_invoke_raises_when_turn_limit_exhausted():
+    from kader.tools.base import MaxTurnsExceeded
+
+    # The mock repeats its last response, so the model never stops calling tools.
+    agent, provider = _turn_limited_agent([_ECHO_CALL], max_turns=3)
+
+    with pytest.raises(MaxTurnsExceeded) as exc_info:
+        agent.invoke("Go")
+
+    assert exc_info.value.max_turns == 3
+    assert exc_info.value.agent_name == "limited"
+    assert len(provider.calls) == 3
+
+
+def test_invoke_default_limit_is_ten_turns():
+    from kader.tools.base import MaxTurnsExceeded
+
+    agent, provider = _turn_limited_agent([_ECHO_CALL])
+
+    with pytest.raises(MaxTurnsExceeded):
+        agent.invoke("Go")
+
+    assert len(provider.calls) == 10
+
+
+def test_invoke_final_answer_on_last_allowed_turn_succeeds():
+    # Two tool turns, then the final answer lands exactly on turn 3.
+    agent, provider = _turn_limited_agent([_ECHO_CALL, _ECHO_CALL, "done"], 3)
+
+    response = agent.invoke("Go")
+
+    assert response.content == "done"
+    assert len(provider.calls) == 3
+
+
+def test_invoke_one_turn_too_few_raises():
+    from kader.tools.base import MaxTurnsExceeded
+
+    agent, _ = _turn_limited_agent([_ECHO_CALL, _ECHO_CALL, "done"], 2)
+
+    with pytest.raises(MaxTurnsExceeded):
+        agent.invoke("Go")
+
+
+def test_invoke_runs_end_callbacks_on_exhaustion():
+    agent, _ = _turn_limited_agent([_ECHO_CALL], max_turns=2)
+    ended = []
+    agent._invoke_agent_end_callbacks = lambda: ended.append(True)
+
+    with pytest.raises(Exception):
+        agent.invoke("Go")
+
+    assert ended == [True]
+
+
+async def test_ainvoke_raises_when_turn_limit_exhausted():
+    from kader.tools.base import MaxTurnsExceeded
+
+    agent, provider = _turn_limited_agent([_ECHO_CALL], max_turns=3)
+
+    with pytest.raises(MaxTurnsExceeded) as exc_info:
+        await agent.ainvoke("Go")
+
+    assert exc_info.value.max_turns == 3
+    assert len(provider.calls) == 3
+
+
+async def test_ainvoke_final_answer_within_limit_succeeds():
+    agent, _ = _turn_limited_agent([_ECHO_CALL, "done"], max_turns=2)
+
+    response = await agent.ainvoke("Go")
+
+    assert response.content == "done"
+
+
+def test_agent_subclasses_accept_max_turns():
+    from kader.agent.agents import PlanningAgent, ReActAgent
+
+    registry = ToolRegistry()
+    registry.register(EchoTool())
+
+    for cls in (ReActAgent, PlanningAgent):
+        agent = cls(
+            name="sub",
+            tools=registry,
+            provider=MockLLMProvider(),
+            max_turns=4,
+        )
+        assert agent.max_turns == 4
+        default = cls(name="d", tools=registry, provider=MockLLMProvider())
+        assert default.max_turns == 10
+
+
+def test_agent_tool_passes_max_turns_to_worker():
+    from kader.tools.agent import AgentTool
+
+    tool = AgentTool(name="worker", provider=MockLLMProvider(), max_turns=4)
+    assert tool._build_agent(ToolRegistry(), "Sys").max_turns == 4
+
+    default_tool = AgentTool(name="worker2", provider=MockLLMProvider())
+    assert default_tool._build_agent(ToolRegistry(), "Sys").max_turns == 10
+
+
+def test_agent_tool_reports_max_turns_instead_of_failing():
+    from kader.tools.agent import AgentTool
+
+    provider = MockLLMProvider(responses=[_ECHO_CALL])
+    tool = AgentTool(
+        name="looper",
+        provider=provider,
+        interrupt_before_tool=False,
+        max_turns=2,
+        custom_tools=[EchoTool()],
+        restrict_tools=True,
+    )
+
+    result = tool.execute("loop forever", "")
+
+    assert result.startswith("[MAX TURNS]")
+    assert "2 turns" in result
+    assert "Agent execution failed" not in result

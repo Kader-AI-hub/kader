@@ -82,6 +82,7 @@ tools:
   - glob
 # skills:          # optional: skills this sub-agent may load (absent = none)
 #   - my-skill
+# max_turns: 25    # optional: cap on LLM turns per run (default 10)
 ```
 
 ### Field Reference
@@ -93,6 +94,7 @@ tools:
 | `system_prompt` | The system prompt defining the subagent's behavior, instructions, and constraints.                         |
 | `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. An empty/omitted list grants every standard tool. |
 | `skills`        | Skill names the sub-agent may load. Skills are configured **separately from tools**: absent or empty means no skills tool at all, a list restricts the skills tool to those names. |
+| `max_turns`     | Optional positive integer: the most LLM turns the sub-agent may take per run (default `10`). If it runs out without a final answer, the planner receives a `[MAX TURNS]` message. Invalid values are ignored with a warning. |
 
 ## How Subagents Work
 
