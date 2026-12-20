@@ -11,6 +11,7 @@ from typing import Callable, Optional, Tuple
 from loguru import logger
 
 from kader.agent.agents import PlanningAgent
+from kader.agent.base import DEFAULT_MAX_TURNS
 from kader.callbacks import BaseCallback
 from kader.memory import (
     HierarchicalConversationManager,
@@ -69,6 +70,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         enabled_subagents: Optional[list[dict[str, str]]] = None,
         subagent_tools: Optional[list[BaseTool]] = None,
         use_default_executor: bool = True,
+        max_turns: Optional[int] = None,
     ) -> None:
         """
         Initialize the Planner-Executor workflow.
@@ -105,6 +107,11 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                            available the built-in executor is created anyway (with
                            a warning) so the planner is never left without a
                            delegation target.
+            max_turns: Turn budget for the planner and the sub-agents it
+                           builds, normally the value resolved from harness YAML
+                           (which wins) or settings.json. ``None`` keeps the
+                           agent default. A sub-agent's own YAML ``max_turns``
+                           still overrides this value for that sub-agent only.
         """
         super().__init__(
             name=name,
@@ -130,6 +137,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         self.enabled_subagents = enabled_subagents or []
         self.subagent_tools = subagent_tools or []
         self.use_default_executor = use_default_executor
+        self.max_turns = max_turns
 
         # Build the planner agent with tools
         self._planner = self._build_planner()
@@ -237,6 +245,9 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 priority_dir=self.priority_dir,
                 callbacks=self.callbacks,
                 custom_tools=self.executor_tools,
+                # The built-in executor has no YAML of its own, so it always
+                # follows the workflow/harness budget.
+                max_turns=self.max_turns,
             )
             registry.register(executor_tool)
 
@@ -262,6 +273,11 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 callbacks=self.callbacks,
                 available_tools=self.custom_tools,
                 skill_names=config.skills,
+                # A sub-agent's own YAML wins for that sub-agent only;
+                # otherwise it inherits the workflow/harness budget.
+                max_turns=(
+                    config.max_turns if config.max_turns is not None else self.max_turns
+                ),
             )
             try:
                 registry.register(agent_tool)
@@ -310,6 +326,9 @@ class PlannerExecutorWorkflow(BaseWorkflow):
             direct_execution_callback=self.direct_execution_callback,
             tool_execution_result_callback=self.tool_execution_result_callback,
             callbacks=self.callbacks,
+            max_turns=(
+                self.max_turns if self.max_turns is not None else DEFAULT_MAX_TURNS
+            ),
         )
 
         if not self.session_id:
@@ -389,7 +408,14 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         # Create checkpoint after execution completes
         self._create_checkpoint()
 
-        # Extract content from response
+        # Extract content from response. invoke() never returns None — an
+        # exhausted run ends with a summary of the work — but keep the
+        # contract explicit so no code path can yield the literal "None".
+        if response is None:
+            return (
+                "The agent produced no response. The work completed so far is "
+                "preserved in the session; you can continue the task."
+            )
         if hasattr(response, "content"):
             return str(response.content)
         elif isinstance(response, dict):
@@ -412,6 +438,12 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         # Create checkpoint after execution completes
         await self._acreate_checkpoint()
 
+        # Same explicit contract as run(): never surface the literal "None".
+        if response is None:
+            return (
+                "The agent produced no response. The work completed so far is "
+                "preserved in the session; you can continue the task."
+            )
         if hasattr(response, "content"):
             return str(response.content)
         elif isinstance(response, dict):
