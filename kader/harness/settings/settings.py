@@ -27,6 +27,7 @@ from typing import Any, ClassVar
 
 from loguru import logger
 
+from kader.agent.base import DEFAULT_MAX_TURNS
 from kader.providers.base import REASONING_EFFORT_LADDER
 from kader.providers.llm_factory import LLMProviderFactory
 
@@ -51,6 +52,7 @@ _JSON_KEY_MAP: dict[str, str] = {
     "subagents": "subagents",
     "use_persistence": "use_persistence",
     "interrupt_before_tool": "interrupt_before_tool",
+    "max_turns": "max_turns",
 }
 
 _FIELD_KEY_MAP: dict[str, str] = {v: k for k, v in _JSON_KEY_MAP.items()}
@@ -213,6 +215,10 @@ class KaderSettings:
             persist conversations to disk.
         interrupt_before_tool: Whether harnesses that do not override it in
             code pause for confirmation before running a tool.
+        max_turns: Turn budget for the agent tool loop, used by the planner
+            and by every sub-agent that does not declare its own. Harness YAML
+            declared on a harness overrides this value; a sub-agent's YAML
+            ``max_turns`` overrides both for that sub-agent only.
     """
 
     VALID_PROVIDERS: ClassVar[set[str]] = VALID_PROVIDERS
@@ -225,6 +231,7 @@ class KaderSettings:
     subagents: list[dict[str, Any]]
     use_persistence: bool
     interrupt_before_tool: bool
+    max_turns: int
 
     def __init__(
         self,
@@ -242,6 +249,7 @@ class KaderSettings:
         subagents: list[dict[str, Any]] | None = None,
         use_persistence: bool = False,
         interrupt_before_tool: bool = True,
+        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> None:
         """Build settings from nested blocks and/or legacy flat values.
 
@@ -258,9 +266,11 @@ class KaderSettings:
             subagents: User-level subagents to enable.
             use_persistence: Persist conversations to disk by default.
             interrupt_before_tool: Pause for tool confirmation by default.
+            max_turns: Turn budget for the agent tool loop (default: 10).
 
         Raises:
-            ValueError: If a provider or thinking effort is not recognised.
+            ValueError: If a provider, thinking effort or ``max_turns`` is
+                not recognised.
         """
         default_main = AgentModelSpec(
             provider=_DEFAULT_PROVIDER, model=_DEFAULT_MAIN_MODEL
@@ -288,6 +298,13 @@ class KaderSettings:
         self.subagents = list(subagents) if subagents is not None else []
         self.use_persistence = use_persistence
         self.interrupt_before_tool = interrupt_before_tool
+        if (
+            not isinstance(max_turns, int)
+            or isinstance(max_turns, bool)
+            or max_turns < 1
+        ):
+            raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
+        self.max_turns = max_turns
 
     # ── Legacy flat accessors (view onto the nested blocks) ──────────
 
@@ -360,6 +377,7 @@ class KaderSettings:
             "use_persistence",
             "interrupt_before_tool",
         }
+        int_fields = {"max_turns"}
         defaults = cls()
         kwargs: dict[str, Any] = {}
 
@@ -368,6 +386,10 @@ class KaderSettings:
                 continue
             if field_name in bool_fields:
                 kwargs[field_name] = _coerce_bool(
+                    data[json_key], getattr(defaults, field_name)
+                )
+            elif field_name in int_fields:
+                kwargs[field_name] = _coerce_int(
                     data[json_key], getattr(defaults, field_name)
                 )
             elif field_name in ("callbacks", "tools", "subagents"):
@@ -424,6 +446,30 @@ def _coerce_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     return default
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    """Coerce a settings JSON value to a positive int.
+
+    Accepts ints, whole floats and digit strings. Anything else — booleans,
+    non-whole numbers, other types or a value below 1 — keeps *default* and
+    logs a warning, so a malformed value never silently removes the turn
+    limit.
+    """
+    candidate: int | None = None
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int):
+        candidate = value
+    elif isinstance(value, float) and value.is_integer():
+        candidate = int(value)
+    elif isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        candidate = int(value)
+
+    if candidate is None or candidate < 1:
+        logger.warning(f"Ignoring invalid max_turns value {value!r}; keeping {default}")
+        return default
+    return candidate
 
 
 def _legacy_agent_spec(data: dict[str, Any], attr: str) -> AgentModelSpec | None:

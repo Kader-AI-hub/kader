@@ -45,6 +45,7 @@ response = await agent.ainvoke("What is asyncio?")
 | `use_persistence` | bool | Enable session saving |
 | `interrupt_before_tool` | bool | Confirm before tool execution |
 | `retry_attempts` | int | Number of retry attempts |
+| `max_turns` | int | LLM iterations allowed in the tool loop before the run counts as exhausted (default `10`) |
 | `skills_dirs` | list[Path] | Skill directories to discover skills from |
 | `inject_skills` | bool | Whether this agent adds its own `SkillsTool` and lists the skills in its prompt (default `True`; `False` when the caller has already decided the agent's skills, which is how `AgentTool` builds sub-agents) |
 
@@ -98,6 +99,61 @@ The PlanningAgent will:
 2. Create a plan using TodoTool
 3. Execute each step
 4. Update task status as it completes
+
+## Turn Limits and Exhaustion
+
+The tool loop in `invoke`/`ainvoke` runs at most `max_turns` LLM iterations
+(default `10`, `kader.agent.DEFAULT_MAX_TURNS`). A **turn** is one LLM request
+inside the loop: retry attempts and tool executions do not count as turns. The
+`stream`/`astream` helpers do not use this loop and are unaffected.
+
+When the budget runs out before the model produces a final answer without tool
+calls, the run is closed explicitly instead of returning `None`:
+
+1. A warning is logged with the agent name, the turn count and the session id.
+2. An instruction is injected into the conversation asking the model to
+   summarise the work done, state that the turn limit was reached and tell the
+   user the task can be continued.
+3. One extra **tool-free** request is made for that summary. Tools are withheld
+   from the request config, and this request sits outside the `max_turns`
+   budget.
+4. The summary — or, if that request fails, a static fallback message — is
+   persisted as a closing assistant message and returned.
+
+Callers therefore always receive an `LLMResponse`. The persisted session ends on
+an assistant message, so resuming continues from a documented state rather than
+an unanswered task. If the model still emits tool calls on the wrap-up request
+they are never executed: each pending call is closed with a synthetic tool
+result, the same treatment the rejection path gives a declined tool call, so
+providers accept the conversation on resume.
+
+The instruction and the fallback text are class attributes, so an application
+can reword them without touching the loop:
+
+```python
+class MyAgent(BaseAgent):
+    MAX_TURNS_INSTRUCTION = "…your wording with {max_turns}…"
+```
+
+### Configuring the budget
+
+```python
+agent = ReActAgent(name="worker", tools=[...], max_turns=25)
+```
+
+For agents built from configuration the value is resolved by source — the first
+layer that declares one wins:
+
+| Priority | Source | Applies to |
+|---|---|---|
+| 1 | Sub-agent YAML `max_turns` | that sub-agent only |
+| 2 | Harness YAML, or a harness class attribute in code | the planner and every sub-agent |
+| 3 | `settings.json` `max_turns` | the global default |
+| 4 | `DEFAULT_MAX_TURNS` (`10`) | fallback |
+
+Invalid values are rejected with a `ValueError` in code and ignored with a
+warning when read from configuration, so a malformed value never silently
+removes the limit.
 
 ## YAML Configuration
 

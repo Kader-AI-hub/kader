@@ -105,6 +105,7 @@ YAML-driven one lives in `examples/harness_yaml/`.
 | `executor_names` | `["executor"]` | Accepted for compatibility; not used by the workflow (see `use_default_executor`) |
 | `use_persistence` | `None` → `settings.json` (`false`) | Persist conversations to disk |
 | `interrupt_before_tool` | `None` → `settings.json` (`true`) | Require tool confirmation |
+| `max_turns` | `None` → `settings.json` (`10`) | Turn budget for the planner and every sub-agent (a sub-agent's own YAML `max_turns` wins for that sub-agent) |
 | `main_agent` | `None` → `settings.json` | Planner block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `sub_agent` | `None` → `settings.json` | Executor block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `main_agent_provider` / `main_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the planner block |
@@ -117,11 +118,13 @@ YAML-driven one lives in `examples/harness_yaml/`.
 
 ### Precedence rule
 
-The `None`-able attributes (`use_persistence`, `interrupt_before_tool`, the
+The `None`-able attributes (`use_persistence`, `interrupt_before_tool`,
+`max_turns`, the
 two agent blocks and their flat shorthands) are resolved at start-up and again
 on `_refresh_settings()`:
 
-1. **Programmatic** — an explicit value on the harness class or instance wins.
+1. **Programmatic** — an explicit value on the harness class or instance wins
+   (this is what a harness YAML file sets).
 2. **Settings** — otherwise the value comes from `~/.kader/settings.json`.
 
 Agent blocks resolve **field by field**: a declared `thinking_effort` does not
@@ -236,6 +239,7 @@ kader run --yaml harness.yaml                   # plain stdin loop
 name: reviewer                      # defaults to the file stem
 use_persistence: false              # omitted keys fall back to settings.json
 interrupt_before_tool: true
+max_turns: 12                       # turn budget: harness YAML wins over settings.json
 use_default_executor: true          # false = only your own sub-agents
 executor_names: [executor]          # optional (currently not used)
 memory_dir: ~/.kader/memory         # optional, ~ expanded
@@ -257,6 +261,10 @@ Every key is a programmatic override: the YAML wins over
 keep their settings value (and therefore stay changeable with `/models`, which
 skips YAML-pinned agents). A block may also declare only `thinking_effort` —
 the model then still comes from `settings.json`.
+
+`max_turns` declared here is the turn budget for the planner and for every
+sub-agent; a sub-agent's own YAML `max_turns` then wins for that sub-agent
+only.
 
 The deprecated flat keys (`main_agent_provider`, `main_agent_model`,
 `sub_agent_provider`, `sub_agent_model`) are still accepted; a declared block
@@ -284,6 +292,7 @@ banner:
 [harness] project=/…/examples/harness_yaml (.kader=/…/examples/harness_yaml/.kader)
 [harness] planner=google:gemini-2.5-pro executor=ollama:glm-5:cloud
 [harness] persistence=False interrupt_before_tool=True
+[harness] max_turns=12
 [harness] default_executor=True
 ```
 

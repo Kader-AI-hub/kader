@@ -82,6 +82,8 @@ tools:
   - glob
 # skills:          # optional: skills this sub-agent may load (absent = none)
 #   - my-skill
+# max_turns: 8     # optional: turn budget for this sub-agent's tool loop
+#                  # (absent = inherit the harness/settings budget)
 ```
 
 ### Field Reference
@@ -93,6 +95,7 @@ tools:
 | `system_prompt` | The system prompt defining the subagent's behavior, instructions, and constraints.                         |
 | `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. An empty/omitted list grants every standard tool. |
 | `skills`        | Skill names the sub-agent may load. Skills are configured **separately from tools**: absent or empty means no skills tool at all, a list restricts the skills tool to those names. |
+| `max_turns`     | Turn budget for this sub-agent's tool loop (one LLM iteration per turn; default `10`). Absent means the sub-agent inherits the harness/settings budget — a value declared here wins **for this sub-agent only**, leaving the planner and the other sub-agents on the harness value. A non-positive or non-integer value is ignored with a warning. |
 
 ## How Subagents Work
 
@@ -261,6 +264,7 @@ config = SubagentConfig(
     system_prompt="You are a testing specialist...",
     tools=["execute_command", "read_file"],  # strict allowlist (empty = all standard)
     skills=["my-skill"],  # skills it may load; None/[] = none
+    max_turns=8,          # turn budget for this sub-agent; None = inherit
 )
     tools=["read_file", "execute_command", "grep"],
 )

@@ -29,6 +29,8 @@ class SubagentConfig:
                default) grants every standard tool.
         skills: Skill names the subagent may load. Skills are configured
                separately from tools: absent/empty means no skills at all.
+        max_turns: Turn budget for this subagent's tool loop. ``None`` means
+               it inherits the workflow/harness budget.
     """
 
     name: str
@@ -36,6 +38,7 @@ class SubagentConfig:
     system_prompt: str
     tools: list[str] = field(default_factory=list)
     skills: list[str] | None = None
+    max_turns: int | None = None
 
 
 class SubagentLoader:
@@ -138,12 +141,25 @@ class SubagentLoader:
             )
             skills = None
 
+        max_turns = data.get("max_turns")
+        if max_turns is not None and (
+            not isinstance(max_turns, int)
+            or isinstance(max_turns, bool)
+            or max_turns < 1
+        ):
+            logger.warning(
+                f"Subagent '{name}': 'max_turns' must be a positive integer, "
+                "ignoring it (the workflow turn budget applies instead)"
+            )
+            max_turns = None
+
         return SubagentConfig(
             name=data.get("name", name),
             objective=data.get("objective", ""),
             system_prompt=data.get("system_prompt", ""),
             tools=data.get("tools", []),
             skills=skills,
+            max_turns=max_turns,
         )
 
     def list_subagents(self) -> list[SubagentConfig]:

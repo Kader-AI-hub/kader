@@ -149,6 +149,27 @@ Demonstrates the Planner-Executor workflow for:
 
 **Note**: This example uses a planner model (qwen3-coder:480b-cloud by default) and executor agents. Configure the model via `OLLAMA_MODEL` environment variable or modify the code.
 
+### Turn Limit Example
+```bash
+uv run python -m examples.turn_limit_example
+```
+Demonstrates what happens when an agent runs out of turns (`max_turns`), fully
+offline against a scripted mock provider — no API key, no Ollama, no network:
+- A harness declaring `max_turns` — the declared value wins over `settings.json`
+- The tool loop stopping at the budget instead of running forever
+- The injected, tool-free wrap-up request and the summary it returns, so
+  `invoke()`/`ainvoke()` never hand back `None`
+- The loguru warning and the closing assistant message written to memory
+- A sub-agent's own budget winning for that sub-agent only
+- A run that answers in time, untouched by any of it
+
+The same knob in harness YAML — `max_turns: 6` in
+[`harness_yaml/reviewer.yaml`](harness_yaml/reviewer.yaml) — wins over
+`settings.json` for real runs:
+```bash
+kader run --yaml examples/harness_yaml/reviewer.yaml "review the last commit"
+```
+
 ## Running Examples
 
 To run any example:

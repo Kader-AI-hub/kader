@@ -200,6 +200,7 @@ response = parent_agent.invoke(
 | `custom_tools` | list[BaseTool] | `[]` | Custom tools to add to the subagent |
 | `restrict_tools` | bool | `False` | When `True` the agent gets **only** `custom_tools` — the standard tool set (filesystem, shell, web) is withheld |
 | `skill_names` | list[str] \| None | `None` | Skills the agent may load: `None` = every skill (executor / `/command`), `[]` = none, a list = only those |
+| `max_turns` | int \| None | `None` | Turn budget for the sub-agent's tool loop (one LLM iteration per turn). `None` = the agent default (`10`); the workflow passes its harness/settings budget, and a sub-agent's own YAML `max_turns` wins for that sub-agent |
 
 ### Creating Subagents from YAML
 
@@ -245,6 +246,12 @@ gets exactly those tools and nothing else (no `read_file`, no
 does the same for direct construction. An empty list keeps the full standard
 set. Skills are configured only through `skill_names` (`None` exposes every
 skill, which is what the general-purpose `executor` and `/command` agents get).
+
+`from_subagent_config(..., max_turns=...)` sets the sub-agent's turn budget from
+its YAML `max_turns`; omitting it makes the sub-agent inherit the workflow's
+budget. When the budget runs out the sub-agent returns its "max turns reached"
+summary instead of `None` — see
+[Agents — Turn Limits and Exhaustion](agents.md#turn-limits-and-exhaustion).
 
 `AgentTool` also builds the worker itself (`AgentTool._build_agent`), passing
 `inject_skills=False`. That matters because `BaseAgent.__init__` would

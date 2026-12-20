@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, Optional, Union
 
 import yaml
+from loguru import logger
 from tenacity import RetryError, stop_after_attempt, wait_exponential
 
 from kader.callbacks import BaseCallback, CallbackContext, CallbackEvent
@@ -36,6 +37,11 @@ from kader.tools import BaseTool, ToolRegistry, ToolResult
 from kader.tools.skills import SkillLoader
 
 from .logger import agent_logger
+
+#: Default number of LLM iterations the tool loop runs before a run counts
+#: as exhausted. Config layers (``settings.json``, harness YAML, sub-agent
+#: YAML) may override it per agent.
+DEFAULT_MAX_TURNS = 10
 
 
 class BaseAgent:
@@ -70,6 +76,7 @@ class BaseAgent:
         skills_dirs: Optional[list[Path]] = None,
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
+        max_turns: int = DEFAULT_MAX_TURNS,
     ) -> None:
         """
         Initialize the Base Agent.
@@ -98,6 +105,11 @@ class BaseAgent:
                 builds a sub-agent's registry itself — so that decision is not
                 overridden here and the registry is used exactly as given.
             callbacks: Optional list of callback instances for tool execution events.
+            max_turns: Maximum number of LLM iterations in the tool loop
+                before the run is treated as exhausted (default: 10). Retries
+                and tool executions do not count as turns. An exhausted run is
+                closed with one extra tool-free request for a summary instead
+                of returning ``None``.
         """
         self.name = name
         self.system_prompt = system_prompt
@@ -110,6 +122,21 @@ class BaseAgent:
         self.tool_execution_result_callback = tool_execution_result_callback
         self.callbacks = callbacks or []
         self._inject_skills = inject_skills
+
+        # Turn budget for the tool loop. Only ints and digit strings are
+        # accepted: config layers (settings.json, harness YAML, sub-agent
+        # YAML) coerce and validate before they reach here.
+        if isinstance(max_turns, bool) or not isinstance(max_turns, (int, str)):
+            raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
+        try:
+            max_turns_value = int(max_turns)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"max_turns must be a positive integer, got {max_turns!r}"
+            ) from exc
+        if max_turns_value < 1:
+            raise ValueError(f"max_turns must be >= 1, got {max_turns!r}")
+        self.max_turns = max_turns_value
 
         # Compression Configuration
         self.enable_compression = enable_compression
@@ -336,9 +363,21 @@ class BaseAgent:
             skills_prompt = f"\n\nYou have the following skills available which you can load with the skills_tool:\n{self._skills_description}"
             self.system_prompt = sys_prompt_content + skills_prompt
 
-    def _get_run_config(self, config: Optional[ModelConfig] = None) -> ModelConfig:
-        """Prepare execution config with tools."""
+    def _get_run_config(
+        self, config: Optional[ModelConfig] = None, include_tools: bool = True
+    ) -> ModelConfig:
+        """Prepare execution config with tools.
+
+        Args:
+            config: Base config to build on. ``None`` uses a fresh default.
+            include_tools: When False the returned config carries no tools and
+                no tool choice, so providers omit the tools parameter. Used by
+                the tool-free wrap-up request sent on turn-limit exhaustion.
+        """
         base_config = config or ModelConfig()
+
+        if not include_tools:
+            return replace(base_config, tools=None, tool_choice=None)
 
         # If tools are available and not explicitly disabled or overridden
         if self._tool_registry.tools and not base_config.tools:
@@ -603,6 +642,221 @@ class BaseAgent:
                 continue
             if hasattr(callback, "on_agent_end"):
                 callback.on_agent_end(context)
+
+    # -------------------------------------------------------------------------
+    # Max-turns exhaustion
+    # -------------------------------------------------------------------------
+
+    #: Instruction injected when the turn budget runs out: it asks for a
+    #: summary instead of more tool work. Class attribute so applications can
+    #: reword it per agent without editing the loop.
+    MAX_TURNS_INSTRUCTION = (
+        "You have reached the maximum number of turns allowed for this run "
+        "({max_turns}). Do not call any tools. Summarise what you have "
+        "accomplished so far and the current state of the work, state clearly "
+        "that the maximum turn limit was reached, and tell the user they can "
+        "continue the task if the plan is not yet complete."
+    )
+
+    def _log_max_turns_reached(self) -> None:
+        """Log that the turn budget was exhausted, visibly and to the session."""
+        logger.warning(
+            f"Agent '{self.name}' reached the maximum number of turns "
+            f"({self.max_turns}) without a final answer; requesting a "
+            "tool-free summary."
+        )
+        if self.logger_id:
+            agent_logger.log_event(
+                self.logger_id,
+                "max_turns_reached",
+                {
+                    "agent": self.name,
+                    "max_turns": self.max_turns,
+                    "session_id": self.session_id,
+                },
+            )
+
+    def _max_turns_instruction(self) -> Message:
+        """Build the injected instruction that closes an exhausted run."""
+        return Message.user(self.MAX_TURNS_INSTRUCTION.format(max_turns=self.max_turns))
+
+    def _fallback_max_turns_response(self) -> LLMResponse:
+        """Build the response returned when the wrap-up request itself fails."""
+        return LLMResponse(
+            content=(
+                f"Reached the maximum number of turns ({self.max_turns}) for "
+                f"agent '{self.name}' without a final answer. The work "
+                "completed so far is preserved in this session. You can "
+                "continue the task if the plan is not yet complete."
+            ),
+            model=getattr(self.provider, "model", "") or "",
+            usage=Usage(),
+        )
+
+    def _close_pending_tool_calls(self, response: LLMResponse) -> None:
+        """Close tool calls the wrap-up response still contains.
+
+        The wrap-up request runs without tools, but a model may emit tool
+        calls anyway. They are never executed here: each pending call is
+        closed with a synthetic tool result so the persisted conversation
+        keeps the shape providers accept on resume — the same treatment the
+        rejection path gives a declined tool call.
+        """
+        for pending_call in response.tool_calls or []:
+            self.memory.add_message(
+                Message.tool(
+                    tool_call_id=pending_call.get("id", ""),
+                    content="Tool execution skipped: the turn limit was reached.",
+                )
+            )
+
+    def _record_llm_response(self, response: LLMResponse) -> None:
+        """Log a model response with its token usage and estimated cost.
+
+        No-op unless this agent has a session logger.
+        """
+        if not self.logger_id:
+            return
+
+        token_usage = None
+        if hasattr(response, "usage"):
+            token_usage = {
+                "prompt_tokens": getattr(response.usage, "prompt_tokens", 0),
+                "completion_tokens": getattr(response.usage, "completion_tokens", 0),
+                "total_tokens": getattr(response.usage, "total_tokens", 0),
+            }
+
+        # Log the LLM response
+        agent_logger.log_llm_response(self.logger_id, str(response.content))
+
+        # Log token usage and calculate cost
+        if token_usage:
+            agent_logger.log_token_usage(
+                self.logger_id,
+                token_usage["prompt_tokens"],
+                token_usage["completion_tokens"],
+                token_usage["total_tokens"],
+            )
+
+            # estimate the cost...
+            usage_obj = Usage(
+                prompt_tokens=token_usage["prompt_tokens"],
+                completion_tokens=token_usage["completion_tokens"],
+                total_tokens=token_usage["total_tokens"],
+            )
+            estimated_cost = self.provider.estimate_cost(usage_obj)
+
+            # Calculate and log cost
+            agent_logger.calculate_cost(
+                self.logger_id,
+                estimated_cost.total_cost,
+            )
+
+    def _finalize_max_turns(
+        self, config: Optional[ModelConfig], runner: Any
+    ) -> LLMResponse:
+        """Close an exhausted run with one tool-free wrap-up request.
+
+        Injects :attr:`MAX_TURNS_INSTRUCTION` into memory, asks the model once
+        more (with tools withheld) for a summary of the work done, persists
+        that closing assistant message and returns it. Never returns ``None``:
+        if the wrap-up request itself fails, a static response describing the
+        limit is persisted and returned instead.
+
+        Args:
+            config: Config from the run, used as the base for the request.
+            runner: The configured tenacity ``Retrying`` runner.
+
+        Returns:
+            The wrap-up response, or the static fallback response.
+        """
+        self._log_max_turns_reached()
+        self.memory.add_message(self._max_turns_instruction())
+
+        full_history = self._prepare_messages([])
+        full_history, config = self._invoke_llm_callbacks(
+            full_history, self._get_run_config(config, include_tools=False)
+        )
+
+        try:
+            response = runner(self.provider.invoke, full_history, config)
+        except Exception as exc:
+            logger.error(
+                f"Agent '{self.name}': max-turns summary request failed: {exc}"
+            )
+            response = self._fallback_max_turns_response()
+            self.memory.add_message(response.to_message())
+            if self.use_persistence:
+                self._save_session()
+            return response
+
+        # Invoke LLM end callbacks - can modify response
+        response = self._invoke_llm_response_callbacks(full_history, response)
+
+        self.memory.add_message(response.to_message())
+        self._record_llm_response(response)
+
+        # A model may still emit tool calls without tools: never execute them
+        # here — close them, then hand the caller a plain final answer.
+        if response.has_tool_calls:
+            self._close_pending_tool_calls(response)
+            response = replace(response, tool_calls=None)
+
+        # A response with no text (only tool calls, or an empty answer) leaves
+        # the caller with nothing to show: fall back to the limit message.
+        if not (response.content or "").strip():
+            response = replace(
+                response, content=self._fallback_max_turns_response().content
+            )
+
+        if self.use_persistence:
+            self._save_session()
+
+        return response
+
+    async def _afinalize_max_turns(
+        self, config: Optional[ModelConfig], runner: Any
+    ) -> LLMResponse:
+        """Async version of :meth:`_finalize_max_turns`."""
+        self._log_max_turns_reached()
+        self.memory.add_message(self._max_turns_instruction())
+
+        full_history = self._prepare_messages([])
+        full_history, config = await self._ainvoke_llm_callbacks(
+            full_history, self._get_run_config(config, include_tools=False)
+        )
+
+        try:
+            response = await runner(self.provider.ainvoke, full_history, config)
+        except Exception as exc:
+            logger.error(
+                f"Agent '{self.name}': max-turns summary request failed: {exc}"
+            )
+            response = self._fallback_max_turns_response()
+            self.memory.add_message(response.to_message())
+            if self.use_persistence:
+                await self._asave_session()
+            return response
+
+        # Invoke LLM end callbacks - can modify response
+        response = await self._ainvoke_llm_response_callbacks(full_history, response)
+
+        self.memory.add_message(response.to_message())
+        self._record_llm_response(response)
+
+        if response.has_tool_calls:
+            self._close_pending_tool_calls(response)
+            response = replace(response, tool_calls=None)
+
+        if not (response.content or "").strip():
+            response = replace(
+                response, content=self._fallback_max_turns_response().content
+            )
+
+        if self.use_persistence:
+            await self._asave_session()
+
+        return response
 
     def _invoke_before_tool_callbacks(
         self,
@@ -943,11 +1197,10 @@ class BaseAgent:
 
         final_response = None
 
-        # Main Agent Loop (Limit turns to avoid infinite loops)
-        max_turns = 10
+        # Main Agent Loop (bounded by self.max_turns to avoid infinite loops)
         current_turn = 0
 
-        while current_turn < max_turns:
+        while current_turn < self.max_turns:
             current_turn += 1
 
             # Prepare full context
@@ -974,43 +1227,7 @@ class BaseAgent:
             self.memory.add_message(response.to_message())
 
             # Log the interaction if logger is active
-            if self.logger_id:
-                # Extract token usage info if available
-                token_usage = None
-                if hasattr(response, "usage"):
-                    token_usage = {
-                        "prompt_tokens": getattr(response.usage, "prompt_tokens", 0),
-                        "completion_tokens": getattr(
-                            response.usage, "completion_tokens", 0
-                        ),
-                        "total_tokens": getattr(response.usage, "total_tokens", 0),
-                    }
-
-                # Log the LLM response
-                agent_logger.log_llm_response(self.logger_id, str(response.content))
-
-                # Log token usage and calculate cost
-                if token_usage:
-                    agent_logger.log_token_usage(
-                        self.logger_id,
-                        token_usage["prompt_tokens"],
-                        token_usage["completion_tokens"],
-                        token_usage["total_tokens"],
-                    )
-
-                    # estimate the cost...
-                    usage_obj = Usage(
-                        prompt_tokens=token_usage["prompt_tokens"],
-                        completion_tokens=token_usage["completion_tokens"],
-                        total_tokens=token_usage["total_tokens"],
-                    )
-                    estimated_cost = self.provider.estimate_cost(usage_obj)
-
-                    # Calculate and log cost
-                    agent_logger.calculate_cost(
-                        self.logger_id,
-                        estimated_cost.total_cost,
-                    )
+            self._record_llm_response(response)
 
             # Check for tool calls
             if response.has_tool_calls:
@@ -1101,6 +1318,12 @@ class BaseAgent:
                 final_response = response
                 break
 
+        # The loop can only fall through here when the turn budget ran out
+        # before a no-tools answer arrived: close the run with one tool-free
+        # summary request rather than returning None.
+        if final_response is None:
+            final_response = self._finalize_max_turns(config, runner)
+
         # Invoke agent end callbacks
         self._invoke_agent_end_callbacks()
 
@@ -1176,11 +1399,10 @@ class BaseAgent:
             reraise=True,
         )
 
-        max_turns = 10
         current_turn = 0
         final_response = None
 
-        while current_turn < max_turns:
+        while current_turn < self.max_turns:
             current_turn += 1
             full_history = self._prepare_messages(messages if current_turn == 1 else [])
 
@@ -1199,43 +1421,7 @@ class BaseAgent:
             self.memory.add_message(response.to_message())
 
             # Log the interaction if logger is active
-            if self.logger_id:
-                # Extract token usage info if available
-                token_usage = None
-                if hasattr(response, "usage"):
-                    token_usage = {
-                        "prompt_tokens": getattr(response.usage, "prompt_tokens", 0),
-                        "completion_tokens": getattr(
-                            response.usage, "completion_tokens", 0
-                        ),
-                        "total_tokens": getattr(response.usage, "total_tokens", 0),
-                    }
-
-                # Log the LLM response
-                agent_logger.log_llm_response(self.logger_id, str(response.content))
-
-                # Log token usage and calculate cost
-                if token_usage:
-                    agent_logger.log_token_usage(
-                        self.logger_id,
-                        token_usage["prompt_tokens"],
-                        token_usage["completion_tokens"],
-                        token_usage["total_tokens"],
-                    )
-
-                    # estimate the cost...
-                    usage_obj = Usage(
-                        prompt_tokens=token_usage["prompt_tokens"],
-                        completion_tokens=token_usage["completion_tokens"],
-                        total_tokens=token_usage["total_tokens"],
-                    )
-                    estimated_cost = self.provider.estimate_cost(usage_obj)
-
-                    # Calculate and log cost
-                    agent_logger.calculate_cost(
-                        self.logger_id,
-                        estimated_cost.total_cost,
-                    )
+            self._record_llm_response(response)
 
             if response.has_tool_calls:
                 tool_result = await self._aprocess_tool_calls(response)
@@ -1321,6 +1507,11 @@ class BaseAgent:
                     await self._asave_session()
                 final_response = response
                 break
+
+        # Same as the sync path: falling through means the turn budget was
+        # exhausted, so close the run with a tool-free summary request.
+        if final_response is None:
+            final_response = await self._afinalize_max_turns(config, runner)
 
         # Invoke agent end callbacks
         await self._ainvoke_agent_end_callbacks()

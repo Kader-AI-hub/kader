@@ -56,6 +56,7 @@ ALLOWED_KEYS: tuple[str, ...] = (
     "valid_agent_ids",
     "use_persistence",
     "interrupt_before_tool",
+    "max_turns",
     "use_default_executor",
     "main_agent",
     "sub_agent",
@@ -67,6 +68,8 @@ ALLOWED_KEYS: tuple[str, ...] = (
 )
 
 _BOOL_KEYS = ("use_persistence", "interrupt_before_tool", "use_default_executor")
+#: Scalar keys holding a positive integer (the agent loop turn budget).
+_INT_KEYS = ("max_turns",)
 #: Per-agent block: provider + model + thinking effort in one mapping.
 _AGENT_BLOCK_KEYS = ("main_agent", "sub_agent")
 _AGENT_BLOCK_SUBKEYS = ("provider", "model", "thinking_effort")
@@ -92,6 +95,10 @@ class HarnessConfig:
     (``main_agent`` / ``sub_agent``) holding provider, model and thinking
     effort. The historical flat properties (``main_agent_provider`` and
     friends) are read-only views onto those blocks.
+
+    ``max_turns`` declared here wins over ``~/.kader/settings.json`` and
+    applies to the planner and to every sub-agent; a sub-agent's own YAML
+    ``max_turns`` then wins for that sub-agent only.
     """
 
     name: str | None = None
@@ -100,6 +107,7 @@ class HarnessConfig:
     valid_agent_ids: list[str] | None = None
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
+    max_turns: int | None = None
     use_default_executor: bool | None = None
     main_agent: AgentModelSpec | None = None
     sub_agent: AgentModelSpec | None = None
@@ -240,6 +248,13 @@ def load_harness_config(path: str | Path) -> HarnessConfig:
                 errors.append(f"{key!r} must be a list of non-empty strings")
                 continue
             values[key] = list(value)
+        elif key in _INT_KEYS:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                errors.append(
+                    f"{key!r} must be a positive integer, got {_type_name(value)}"
+                )
+                continue
+            values[key] = value
 
     # Legacy flat keys become the block they used to describe. A declared
     # block always wins over the flat keys of the same agent.
@@ -531,6 +546,7 @@ class YamlHarness(BaseHarness):
         for attr in (
             "use_persistence",
             "interrupt_before_tool",
+            "max_turns",
             "use_default_executor",
         ):
             value = getattr(config, attr)
@@ -614,6 +630,7 @@ async def run_yaml_harness(
         f"[harness] persistence={harness.use_persistence} "
         f"interrupt_before_tool={harness.interrupt_before_tool}"
     )
+    print(f"[harness] max_turns={harness.max_turns}")
     print(f"[harness] default_executor={harness.use_default_executor}")
 
     if query is not None:
