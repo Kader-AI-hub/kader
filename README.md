@@ -357,10 +357,11 @@ kader/
 │   ├── google_example.py  # Google Gemini provider examples
 │   ├── anthropic_example.py # Anthropic Claude provider examples
 │   ├── planner_executor_example.py # Advanced workflow examples
+│   ├── turn_limit_example.py # Turn budget / exhaustion demo (mock provider, offline)
 │   ├── harness_headless.py # Headless (non-terminal) harness example
 │   ├── harness_yaml/     # Harness described in YAML (kader run --yaml)
 │   │   ├── .kader/subagents/ # Project-level sub-agent (docs-writer)
-│   │   └── reviewer.yaml # Harness config: pinned models, plain runner
+│   │   └── reviewer.yaml # Harness config: pinned models, turn budget, plain runner
 │   ├── skills/           # Agent skills examples
 │   │   ├── hello/        # Greeting skill with instructions
 │   │   ├── calculator/   # Math calculation skill

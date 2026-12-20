@@ -35,6 +35,13 @@
 # (here: executor_names, memory_dir) keep their settings value, so `/models`
 # still governs them — and it skips agents pinned here.
 #
+# `max_turns` (below) is the agent loop's turn budget: this value wins over
+# settings.json and reaches the planner and every sub-agent, while a
+# sub-agent's own YAML `max_turns` wins for that sub-agent alone. A run that
+# spends the whole budget logs a warning, makes one tool-free request for a
+# summary and returns it — never None. See examples/turn_limit_example.py
+# for an offline walk-through of the same behaviour.
+#
 # Set `use_default_executor: false` (below) to drop the built-in general-purpose
 # executor, so the planner can only delegate to the workers in .kader/subagents.
 
@@ -44,6 +51,11 @@ name: reviewer
 use_persistence: false
 interrupt_before_tool: true
 use_default_executor: false
+
+# turn budget for the planner and every sub-agent (one LLM iteration per
+# turn): wins over settings.json, and a sub-agent's own YAML `max_turns`
+# then wins for that sub-agent only
+max_turns: 6
 
 # change planner/executor models: one block per agent (provider, model and
 # optional thinking effort: none|minimal|low|medium|high|xhigh|max)
