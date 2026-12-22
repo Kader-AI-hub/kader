@@ -1041,7 +1041,8 @@ class BaseAgent:
                 tool_result = self._tool_registry.run(tool_call)
 
                 # Compress tool output if compression is enabled
-                if self._compressor:
+                tool = self._tool_registry.get(tool_call.name)
+                if self._compressor and getattr(tool, "compress_output", True):
                     compressed_content = self._compressor.compress(
                         tool_name=tool_call.name,
                         output=tool_result.content,
@@ -1132,7 +1133,8 @@ class BaseAgent:
                 tool_result = await self._tool_registry.arun(tool_call)
 
                 # Compress tool output if compression is enabled
-                if self._compressor:
+                tool = self._tool_registry.get(tool_call.name)
+                if self._compressor and getattr(tool, "compress_output", True):
                     compressed_content = self._compressor.compress(
                         tool_name=tool_call.name,
                         output=tool_result.content,

@@ -309,6 +309,7 @@ class BaseHarness:
         self, model_name: str, session_id: str | None = None
     ) -> PlannerExecutorWorkflow:
         """Create a new PlannerExecutorWorkflow with the specified model."""
+        from kader.tools.ask_user import AskUserTool
         from kader.tools.exec_commands import CommandExecutorTool
 
         CommandExecutorTool.set_output_callback(self.ui.command_output)
@@ -351,6 +352,11 @@ class BaseHarness:
         ) = load_tools_from_settings(
             self._settings, project_kader_dir=self._project_kader_dir
         )
+
+        # The planner can put decisions to the user. A project's own
+        # ``ask_user`` tool takes precedence over the built-in one.
+        if not any(tool.name == "ask_user" for tool in planner_tools):
+            planner_tools.append(AskUserTool(self.ui))
 
         # Get enabled subagents from settings for filtering
         enabled_subagents = self._settings.subagents

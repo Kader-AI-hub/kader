@@ -422,6 +422,10 @@ class PlainUI:
     def stop_spinner(self) -> None:
         """No spinner in plain mode."""
 
+    def can_ask(self) -> bool:
+        """Whether someone can answer an ``ask_user`` question."""
+        return self._stdin_interactive() and not self.stdin_exhausted
+
     # ── Agent-thread callbacks ───────────────────────────────────────
 
     def _stdin_interactive(self) -> bool:
