@@ -2,8 +2,11 @@
 Unit tests for file system tools in kader.tools.filesys module.
 """
 
+import subprocess
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from kader.tools.filesys import (
     EditFileTool,
@@ -354,6 +357,52 @@ class TestGrepTool:
                 assert any("Hello" in match["text"] for match in result)
 
         asyncio.run(run_test())
+
+    @pytest.mark.parametrize("system_encoding", ["cp1252", "cp1256"])
+    def test_python_search_reads_utf8_on_any_system(
+        self, tmp_path, monkeypatch, system_encoding
+    ):
+        """Non-English text is found when the system encoding is not UTF-8."""
+        (tmp_path / "report.md").write_text(
+            "تقرير المبيعات sales report 2026\n", encoding="utf-8"
+        )
+        real_read_text = Path.read_text
+
+        def read_text(self, encoding=None, errors=None):
+            """Mimic a Windows default: no encoding means the system one."""
+            return real_read_text(
+                self, encoding=encoding or system_encoding, errors=errors
+            )
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        backend = FilesystemBackend(root_dir=str(tmp_path))
+        monkeypatch.setattr(backend, "_ripgrep_search", lambda *args: None)
+
+        matches = backend.grep_raw("المبيعات", path=str(tmp_path))
+
+        assert [m["text"] for m in matches] == ["تقرير المبيعات sales report 2026"]
+
+        # A file in the older encoding of the system is still searched
+        (tmp_path / "old.txt").write_text("café list\n", encoding=system_encoding)
+        [match] = backend.grep_raw("café", path=str(tmp_path))
+        assert match["text"] == "café list"
+
+    def test_ripgrep_output_is_decoded_as_utf8(self, tmp_path, monkeypatch):
+        """ripgrep prints UTF-8 JSON whatever the system encoding is."""
+        seen = {}
+
+        def run(cmd, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+        monkeypatch.setattr("kader.tools.filesystem.subprocess.run", run)
+
+        FilesystemBackend(root_dir=str(tmp_path)).grep_raw(
+            "المبيعات", path=str(tmp_path)
+        )
+
+        assert seen["encoding"] == "utf-8"
+        assert seen["errors"] == "replace"
 
 
 class TestGlobTool:
