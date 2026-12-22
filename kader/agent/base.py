@@ -43,6 +43,30 @@ from .logger import agent_logger
 #: YAML) may override it per agent.
 DEFAULT_MAX_TURNS = 10
 
+#: Default number of tool calls one run may execute. One turn can hold several
+#: calls, so ``max_turns`` alone does not bound the work a run can do.
+DEFAULT_MAX_TOOL_CALLS = 50
+
+
+def _positive_int(name: str, value: Any) -> int:
+    """Return *value* as an int of at least 1.
+
+    Only ints and digit strings are accepted: config layers (settings.json,
+    harness YAML, sub-agent YAML) coerce and validate before they reach here.
+
+    Raises:
+        ValueError: If *value* is anything else; the message names *name*.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}") from exc
+    if number < 1:
+        raise ValueError(f"{name} must be >= 1, got {value!r}")
+    return number
+
 
 class BaseAgent:
     """
@@ -77,6 +101,7 @@ class BaseAgent:
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
     ) -> None:
         """
         Initialize the Base Agent.
@@ -110,6 +135,10 @@ class BaseAgent:
                 and tool executions do not count as turns. An exhausted run is
                 closed with one extra tool-free request for a summary instead
                 of returning ``None``.
+            max_tool_calls: Maximum number of tool calls one ``invoke`` or
+                ``ainvoke`` may execute (default: 50). A call over the budget
+                does not run, and the run is closed with a summary, like an
+                exhausted turn budget.
         """
         self.name = name
         self.system_prompt = system_prompt
@@ -123,20 +152,10 @@ class BaseAgent:
         self.callbacks = callbacks or []
         self._inject_skills = inject_skills
 
-        # Turn budget for the tool loop. Only ints and digit strings are
-        # accepted: config layers (settings.json, harness YAML, sub-agent
-        # YAML) coerce and validate before they reach here.
-        if isinstance(max_turns, bool) or not isinstance(max_turns, (int, str)):
-            raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
-        try:
-            max_turns_value = int(max_turns)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"max_turns must be a positive integer, got {max_turns!r}"
-            ) from exc
-        if max_turns_value < 1:
-            raise ValueError(f"max_turns must be >= 1, got {max_turns!r}")
-        self.max_turns = max_turns_value
+        # Budgets for the tool loop
+        self.max_turns = _positive_int("max_turns", max_turns)
+        self.max_tool_calls = _positive_int("max_tool_calls", max_tool_calls)
+        self._reset_tool_budget()
 
         # Compression Configuration
         self.enable_compression = enable_compression
@@ -644,6 +663,39 @@ class BaseAgent:
                 callback.on_agent_end(context)
 
     # -------------------------------------------------------------------------
+    # Tool-call budget
+    # -------------------------------------------------------------------------
+
+    def _reset_tool_budget(self) -> None:
+        """Start counting tool calls from zero, once per run."""
+        self._tool_calls_used = 0
+        self._tool_budget_exceeded = False
+
+    def _refuse_over_budget(self, tool_call_dict: dict) -> Optional[Message]:
+        """Count one tool call against the budget of this run.
+
+        Args:
+            tool_call_dict: The tool call dictionary from the model response.
+
+        Returns:
+            ``None`` when the call may run. Otherwise the tool result that
+            closes it: every call needs one, or providers reject the
+            conversation on resume.
+        """
+        if self._tool_calls_used < self.max_tool_calls:
+            self._tool_calls_used += 1
+            return None
+        self._tool_budget_exceeded = True
+        return Message.tool(
+            tool_call_id=tool_call_dict.get("id", ""),
+            content=(
+                f"Tool budget exhausted ({self._tool_calls_used} of "
+                f"{self.max_tool_calls} used) — summarize current progress and "
+                "finish."
+            ),
+        )
+
+    # -------------------------------------------------------------------------
     # Max-turns exhaustion
     # -------------------------------------------------------------------------
 
@@ -658,8 +710,34 @@ class BaseAgent:
         "continue the task if the plan is not yet complete."
     )
 
+    #: The same instruction for a run that used up its tool calls instead.
+    MAX_TOOL_CALLS_INSTRUCTION = (
+        "You have reached the maximum number of tool calls allowed for this run "
+        "({max_tool_calls}). Do not call any tools. Summarise what you have "
+        "accomplished so far and the current state of the work, state clearly "
+        "that the tool call limit was reached, and tell the user they can "
+        "continue the task if the plan is not yet complete."
+    )
+
     def _log_max_turns_reached(self) -> None:
-        """Log that the turn budget was exhausted, visibly and to the session."""
+        """Log which budget was exhausted, visibly and to the session."""
+        if self._tool_budget_exceeded:
+            logger.warning(
+                f"Agent '{self.name}' reached the maximum number of tool calls "
+                f"({self.max_tool_calls}) without a final answer; requesting a "
+                "tool-free summary."
+            )
+            if self.logger_id:
+                agent_logger.log_event(
+                    self.logger_id,
+                    "max_tool_calls_reached",
+                    {
+                        "agent": self.name,
+                        "max_tool_calls": self.max_tool_calls,
+                        "session_id": self.session_id,
+                    },
+                )
+            return
         logger.warning(
             f"Agent '{self.name}' reached the maximum number of turns "
             f"({self.max_turns}) without a final answer; requesting a "
@@ -678,13 +756,24 @@ class BaseAgent:
 
     def _max_turns_instruction(self) -> Message:
         """Build the injected instruction that closes an exhausted run."""
+        if self._tool_budget_exceeded:
+            return Message.user(
+                self.MAX_TOOL_CALLS_INSTRUCTION.format(
+                    max_tool_calls=self.max_tool_calls
+                )
+            )
         return Message.user(self.MAX_TURNS_INSTRUCTION.format(max_turns=self.max_turns))
 
     def _fallback_max_turns_response(self) -> LLMResponse:
         """Build the response returned when the wrap-up request itself fails."""
+        limit = (
+            f"tool calls ({self.max_tool_calls})"
+            if self._tool_budget_exceeded
+            else f"turns ({self.max_turns})"
+        )
         return LLMResponse(
             content=(
-                f"Reached the maximum number of turns ({self.max_turns}) for "
+                f"Reached the maximum number of {limit} for "
                 f"agent '{self.name}' without a final answer. The work "
                 "completed so far is preserved in this session. You can "
                 "continue the task if the plan is not yet complete."
@@ -702,11 +791,12 @@ class BaseAgent:
         keeps the shape providers accept on resume — the same treatment the
         rejection path gives a declined tool call.
         """
+        limit = "tool call" if self._tool_budget_exceeded else "turn"
         for pending_call in response.tool_calls or []:
             self.memory.add_message(
                 Message.tool(
                     tool_call_id=pending_call.get("id", ""),
-                    content="Tool execution skipped: the turn limit was reached.",
+                    content=f"Tool execution skipped: the {limit} limit was reached.",
                 )
             )
 
@@ -992,6 +1082,13 @@ class BaseAgent:
         tool_messages = []
         if response.has_tool_calls:
             for tool_call_dict in response.tool_calls:
+                # Over the budget: close the call without running it. Checked
+                # first, so the user is not asked about a call that won't run.
+                refusal = self._refuse_over_budget(tool_call_dict)
+                if refusal is not None:
+                    tool_messages.append(refusal)
+                    continue
+
                 # Check for interrupt before tool execution
                 if self.interrupt_before_tool:
                     should_execute, user_input = self._confirm_tool_execution(
@@ -1091,6 +1188,13 @@ class BaseAgent:
         tool_messages = []
         if response.has_tool_calls:
             for tool_call_dict in response.tool_calls:
+                # Over the budget: close the call without running it. Checked
+                # first, so the user is not asked about a call that won't run.
+                refusal = self._refuse_over_budget(tool_call_dict)
+                if refusal is not None:
+                    tool_messages.append(refusal)
+                    continue
+
                 # Check for interrupt before tool execution
                 if self.interrupt_before_tool:
                     should_execute, user_input = await self._aconfirm_tool_execution(
@@ -1180,6 +1284,8 @@ class BaseAgent:
 
         Handles message preparation, LLM invocation with retries, and tool execution loop.
         """
+        self._reset_tool_budget()
+
         # Invoke agent start callbacks
         self._invoke_agent_start_callbacks()
 
@@ -1311,6 +1417,10 @@ class BaseAgent:
                 if self.use_persistence:
                     self._save_session()
 
+                # A refused call ends the run: only the summary is left
+                if self._tool_budget_exceeded:
+                    break
+
                 # Loop continues to feed tool outputs back to LLM
                 continue
             else:
@@ -1320,8 +1430,8 @@ class BaseAgent:
                 final_response = response
                 break
 
-        # The loop can only fall through here when the turn budget ran out
-        # before a no-tools answer arrived: close the run with one tool-free
+        # No answer here means that the turn or tool-call budget ran out before
+        # a no-tools answer arrived: close the run with one tool-free
         # summary request rather than returning None.
         if final_response is None:
             final_response = self._finalize_max_turns(config, runner)
@@ -1388,6 +1498,8 @@ class BaseAgent:
         self, messages: Union[str, list[Message]], config: Optional[ModelConfig] = None
     ) -> LLMResponse:
         """Asynchronous invocation with retries and tool loop."""
+        self._reset_tool_budget()
+
         # Invoke agent start callbacks
         await self._ainvoke_agent_start_callbacks()
 
@@ -1502,6 +1614,10 @@ class BaseAgent:
                 # Save session update
                 if self.use_persistence:
                     await self._asave_session()
+
+                # A refused call ends the run: only the summary is left
+                if self._tool_budget_exceeded:
+                    break
                 continue
             else:
                 # No tools, final response: persist the completed turn
@@ -1510,8 +1626,8 @@ class BaseAgent:
                 final_response = response
                 break
 
-        # Same as the sync path: falling through means the turn budget was
-        # exhausted, so close the run with a tool-free summary request.
+        # Same as the sync path: no answer means a budget was exhausted, so
+        # close the run with a tool-free summary request.
         if final_response is None:
             final_response = await self._afinalize_max_turns(config, runner)
 

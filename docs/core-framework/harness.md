@@ -107,6 +107,7 @@ YAML-driven one lives in `examples/harness_yaml/`.
 | `use_persistence` | `None` → `settings.json` (`false`) | Persist conversations to disk |
 | `interrupt_before_tool` | `None` → `settings.json` (`true`) | Require tool confirmation |
 | `max_turns` | `None` → `settings.json` (`10`) | Turn budget for the planner and every sub-agent (a sub-agent's own YAML `max_turns` wins for that sub-agent) |
+| `max_tool_calls` | `None` → `settings.json` (`50`) | Tool calls one run of the planner or of a sub-agent may execute (same rule) |
 | `main_agent` | `None` → `settings.json` | Planner block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `sub_agent` | `None` → `settings.json` | Executor block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `main_agent_provider` / `main_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the planner block |
@@ -120,7 +121,7 @@ YAML-driven one lives in `examples/harness_yaml/`.
 ### Precedence rule
 
 The `None`-able attributes (`use_persistence`, `interrupt_before_tool`,
-`max_turns`, the
+`max_turns`, `max_tool_calls`, the
 two agent blocks and their flat shorthands) are resolved at start-up and again
 on `_refresh_settings()`:
 
@@ -241,6 +242,7 @@ name: reviewer                      # defaults to the file stem
 use_persistence: false              # omitted keys fall back to settings.json
 interrupt_before_tool: true
 max_turns: 12                       # turn budget: harness YAML wins over settings.json
+max_tool_calls: 40                  # tool calls one agent run may execute
 use_default_executor: true          # false = only your own sub-agents
 executor_names: [executor]          # optional (currently not used)
 memory_dir: ~/.kader/memory         # optional, ~ expanded
@@ -263,8 +265,8 @@ keep their settings value (and therefore stay changeable with `/models`, which
 skips YAML-pinned agents). A block may also declare only `thinking_effort` —
 the model then still comes from `settings.json`.
 
-`max_turns` declared here is the turn budget for the planner and for every
-sub-agent; a sub-agent's own YAML `max_turns` then wins for that sub-agent
+`max_turns` and `max_tool_calls` declared here are the budgets for the planner
+and for every sub-agent; a sub-agent's own YAML then wins for that sub-agent
 only.
 
 The deprecated flat keys (`main_agent_provider`, `main_agent_model`,
@@ -293,7 +295,7 @@ banner:
 [harness] project=/…/examples/harness_yaml (.kader=/…/examples/harness_yaml/.kader)
 [harness] planner=google:gemini-2.5-pro executor=ollama:glm-5:cloud
 [harness] persistence=False interrupt_before_tool=True
-[harness] max_turns=12
+[harness] max_turns=12 max_tool_calls=40
 [harness] default_executor=True
 ```
 

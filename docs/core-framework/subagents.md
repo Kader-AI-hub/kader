@@ -84,6 +84,7 @@ tools:
 #   - my-skill
 # max_turns: 8     # optional: turn budget for this sub-agent's tool loop
 #                  # (absent = inherit the harness/settings budget)
+# max_tool_calls: 20  # optional: tool calls one run may execute (same rule)
 ```
 
 ### Field Reference
@@ -96,6 +97,7 @@ tools:
 | `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. An empty/omitted list grants every standard tool. |
 | `skills`        | Skill names the sub-agent may load. Skills are configured **separately from tools**: absent or empty means no skills tool at all, a list restricts the skills tool to those names. |
 | `max_turns`     | Turn budget for this sub-agent's tool loop (one LLM iteration per turn; default `10`). Absent means the sub-agent inherits the harness/settings budget — a value declared here wins **for this sub-agent only**, leaving the planner and the other sub-agents on the harness value. A non-positive or non-integer value is ignored with a warning. |
+| `max_tool_calls` | Tool calls one run of this sub-agent may execute (default `50`). Inherited, overridden and validated like `max_turns`. |
 
 ## How Subagents Work
 

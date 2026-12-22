@@ -46,6 +46,7 @@ response = await agent.ainvoke("What is asyncio?")
 | `interrupt_before_tool` | bool | Confirm before tool execution |
 | `retry_attempts` | int | Number of retry attempts |
 | `max_turns` | int | LLM iterations allowed in the tool loop before the run counts as exhausted (default `10`) |
+| `max_tool_calls` | int | Tool calls one run may execute before it counts as exhausted (default `50`) |
 | `skills_dirs` | list[Path] | Skill directories to discover skills from |
 | `inject_skills` | bool | Whether this agent adds its own `SkillsTool` and lists the skills in its prompt (default `True`; `False` when the caller has already decided the agent's skills, which is how `AgentTool` builds sub-agents) |
 
@@ -135,21 +136,37 @@ class MyAgent(BaseAgent):
     MAX_TURNS_INSTRUCTION = "…your wording with {max_turns}…"
 ```
 
-### Configuring the budget
+### Tool-call budget
+
+One turn can hold several tool calls, so `max_turns` does not bound the work a
+run can do. `max_tool_calls` (default `50`,
+`kader.agent.DEFAULT_MAX_TOOL_CALLS`) counts the calls of one `invoke` or
+`ainvoke`:
+
+- A call over the budget is not executed and the user is not asked about it. The
+  model gets `Tool budget exhausted (50 of 50 used) — summarize current progress
+  and finish.` as its result. Calls earlier in the same turn have already run.
+- The run then ends with the same tool-free summary as an exhausted turn budget,
+  worded by `MAX_TOOL_CALLS_INSTRUCTION`.
+- Using exactly the budget is fine: only asking for one more call ends the run.
+- Calls that fail count too. Delegating to a sub-agent counts as one call for
+  the planner, and the sub-agent has a budget of its own.
+
+### Configuring the budgets
 
 ```python
-agent = ReActAgent(name="worker", tools=[...], max_turns=25)
+agent = ReActAgent(name="worker", tools=[...], max_turns=25, max_tool_calls=100)
 ```
 
-For agents built from configuration the value is resolved by source — the first
+For agents built from configuration each value is resolved by source — the first
 layer that declares one wins:
 
 | Priority | Source | Applies to |
 |---|---|---|
-| 1 | Sub-agent YAML `max_turns` | that sub-agent only |
+| 1 | Sub-agent YAML `max_turns`, `max_tool_calls` | that sub-agent only |
 | 2 | Harness YAML, or a harness class attribute in code | the planner and every sub-agent |
-| 3 | `settings.json` `max_turns` | the global default |
-| 4 | `DEFAULT_MAX_TURNS` (`10`) | fallback |
+| 3 | `settings.json` `max_turns`, `max_tool_calls` | the global default |
+| 4 | `DEFAULT_MAX_TURNS` (`10`), `DEFAULT_MAX_TOOL_CALLS` (`50`) | fallback |
 
 Invalid values are rejected with a `ValueError` in code and ignored with a
 warning when read from configuration, so a malformed value never silently

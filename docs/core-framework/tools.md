@@ -224,6 +224,7 @@ response = parent_agent.invoke(
 | `restrict_tools` | bool | `False` | When `True` the agent gets **only** `custom_tools` — the standard tool set (filesystem, shell, web) is withheld |
 | `skill_names` | list[str] \| None | `None` | Skills the agent may load: `None` = every skill (executor / `/command`), `[]` = none, a list = only those |
 | `max_turns` | int \| None | `None` | Turn budget for the sub-agent's tool loop (one LLM iteration per turn). `None` = the agent default (`10`); the workflow passes its harness/settings budget, and a sub-agent's own YAML `max_turns` wins for that sub-agent |
+| `max_tool_calls` | int \| None | `None` | Tool calls one run may execute, resolved like `max_turns`. `None` = the agent default (`50`) |
 
 ### Creating Subagents from YAML
 
