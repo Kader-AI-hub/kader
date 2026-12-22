@@ -94,7 +94,7 @@ def _rewrite(path: Path, messages: list[dict[str, Any]]) -> None:
 
     tmp = path.with_name(path.name + ".tmp")
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(lines)
             f.flush()
             os.fsync(f.fileno())
@@ -120,7 +120,10 @@ def _append(path: Path, state: _AppendState, messages: list[dict[str, Any]]) -> 
     data = payload.encode("utf-8")
 
     # Single O_APPEND write: atomic at line scale, no read-modify-write.
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    # O_BINARY stops Windows from turning "\n" into "\r\n", which would break
+    # the size bookkeeping below.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
     try:
         os.write(fd, data)
     finally:
@@ -228,15 +231,15 @@ def load_conversation_messages(path: Path) -> list[dict[str, Any]]:
             head = f.read(_SNIFF_BYTES)
             f.seek(0)
 
-            if _LEGACY_SNIFF.match(head.lstrip()):
-                messages = _load_legacy(f)
-                _rewrite(path, messages)
-                return messages
+            legacy = _LEGACY_SNIFF.match(head.lstrip()) is not None
+            if legacy:
+                messages, corrupted = _load_legacy(f), False
+            else:
+                messages, corrupted = _read_jsonl(f)
 
-            messages, corrupted = _read_jsonl(f)
-
-        if corrupted:
-            # Heal the file so the next save can append cleanly.
+        # Rewrite only after closing: Windows cannot replace an open file.
+        if legacy or corrupted:
+            # Migrate, or heal the file so the next save can append cleanly.
             _rewrite(path, messages)
         else:
             _record_state(path, path.stat().st_size, messages)
