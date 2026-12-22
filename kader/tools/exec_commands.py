@@ -231,15 +231,12 @@ class CommandExecutorTool(BaseTool[str]):
         Returns:
             Tuple of (return_code, captured_output)
         """
-        import time
-
         try:
             import pty
         except ImportError:
             # `pty` imports POSIX-only `termios`; fall back when unavailable.
             return self._execute_direct(command, timeout, output_callback)
 
-        captured_output = []
         master_fd, slave_fd = pty.openpty()
 
         env = os.environ.copy()
@@ -258,6 +255,7 @@ class CommandExecutorTool(BaseTool[str]):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 **kwargs,
             )
         finally:
@@ -265,34 +263,7 @@ class CommandExecutorTool(BaseTool[str]):
 
         os.close(master_fd)
 
-        start_time = time.time()
-        output_buffer = ""
-
-        stdout = process.stdout
-        assert stdout is not None
-
-        while True:
-            if timeout > 0 and time.time() - start_time > timeout:
-                process.terminate()
-                try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                raise subprocess.TimeoutExpired(
-                    command, timeout, "".join(captured_output).encode()
-                )
-
-            line = stdout.readline()
-            if line:
-                captured_output.append(line)
-                output_buffer += line
-                if output_callback:
-                    output_callback(line)
-            elif process.poll() is not None:
-                break
-
-        process.wait()
-        return process.returncode, "".join(captured_output).strip()
+        return self._collect_output(process, command, timeout, output_callback)
 
     def _execute_with_winpty(
         self,
@@ -379,14 +350,11 @@ class CommandExecutorTool(BaseTool[str]):
         Returns:
             Tuple of (return_code, captured_output)
         """
-        import time
-        from queue import Empty, Queue
-        from threading import Thread
-
         kwargs = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "text": True,
+            "errors": "replace",
             "shell": True,
         }
 
@@ -394,6 +362,37 @@ class CommandExecutorTool(BaseTool[str]):
             kwargs["executable"] = self._shell
 
         process = subprocess.Popen(command, **kwargs)
+        return self._collect_output(process, command, timeout, output_callback)
+
+    @staticmethod
+    def _collect_output(
+        process: subprocess.Popen,
+        command: str,
+        timeout: int,
+        output_callback: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]:
+        """
+        Read a process until it ends or the timeout is reached.
+
+        The output is read in a thread, so a command that prints nothing cannot
+        hold back the timeout check.
+
+        Args:
+            process: The running process, with stdout as a text pipe
+            command: The command, for the timeout error
+            timeout: Timeout in seconds
+            output_callback: Optional callback for streaming output
+
+        Returns:
+            Tuple of (return_code, captured_output)
+
+        Raises:
+            subprocess.TimeoutExpired: If the process outlives the timeout
+        """
+        import time
+        from queue import Empty, Queue
+        from threading import Thread
+
         captured_output = []
 
         q = Queue()
