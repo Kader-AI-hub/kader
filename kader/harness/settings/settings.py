@@ -53,6 +53,7 @@ _JSON_KEY_MAP: dict[str, str] = {
     "use_persistence": "use_persistence",
     "interrupt_before_tool": "interrupt_before_tool",
     "max_turns": "max_turns",
+    "confirm_tools": "confirm_tools",
 }
 
 _FIELD_KEY_MAP: dict[str, str] = {v: k for k, v in _JSON_KEY_MAP.items()}
@@ -219,6 +220,9 @@ class KaderSettings:
             and by every sub-agent that does not declare its own. Harness YAML
             declared on a harness overrides this value; a sub-agent's YAML
             ``max_turns`` overrides both for that sub-agent only.
+        confirm_tools: Tools that ask for confirmation although they normally
+            run directly (``["edit_file", "write_file"]`` for example). Empty
+            by default, and only used when ``interrupt_before_tool`` is on.
     """
 
     VALID_PROVIDERS: ClassVar[set[str]] = VALID_PROVIDERS
@@ -232,6 +236,7 @@ class KaderSettings:
     use_persistence: bool
     interrupt_before_tool: bool
     max_turns: int
+    confirm_tools: list[str]
 
     def __init__(
         self,
@@ -250,6 +255,7 @@ class KaderSettings:
         use_persistence: bool = False,
         interrupt_before_tool: bool = True,
         max_turns: int = DEFAULT_MAX_TURNS,
+        confirm_tools: list[str] | None = None,
     ) -> None:
         """Build settings from nested blocks and/or legacy flat values.
 
@@ -267,6 +273,7 @@ class KaderSettings:
             use_persistence: Persist conversations to disk by default.
             interrupt_before_tool: Pause for tool confirmation by default.
             max_turns: Turn budget for the agent tool loop (default: 10).
+            confirm_tools: Tools that ask although they normally run directly.
 
         Raises:
             ValueError: If a provider, thinking effort or ``max_turns`` is
@@ -305,6 +312,7 @@ class KaderSettings:
         ):
             raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
         self.max_turns = max_turns
+        self.confirm_tools = list(confirm_tools) if confirm_tools is not None else []
 
     # ── Legacy flat accessors (view onto the nested blocks) ──────────
 
@@ -392,6 +400,8 @@ class KaderSettings:
                 kwargs[field_name] = _coerce_int(
                     data[json_key], getattr(defaults, field_name)
                 )
+            elif field_name == "confirm_tools":
+                kwargs[field_name] = _coerce_names(data[json_key], json_key)
             elif field_name in ("callbacks", "tools", "subagents"):
                 value = data[json_key]
                 if isinstance(value, list):
@@ -446,6 +456,22 @@ def _coerce_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     return default
+
+
+def _coerce_names(value: Any, key: str) -> list[str]:
+    """Coerce a settings JSON value to a list of names.
+
+    One name may be given as a plain string. Anything that is not a non-empty
+    string is dropped with a warning, so a typo does not go unnoticed.
+    """
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list):
+        logger.warning(f"Ignoring invalid {key} value {value!r}; expected a list")
+        return []
+    names = [item for item in items if isinstance(item, str) and item]
+    if len(names) != len(items):
+        logger.warning(f"Ignoring entries of {key} that are not names: {value!r}")
+    return names
 
 
 def _coerce_int(value: Any, default: int) -> int:

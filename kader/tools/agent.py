@@ -184,6 +184,7 @@ class AgentTool(BaseTool[str]):
         restrict_tools: bool = False,
         skill_names: Optional[list[str]] = None,
         max_turns: Optional[int] = None,
+        confirm_tools: Optional[list[str]] = None,
     ) -> None:
         """
         Initialize the AgentTool.
@@ -220,6 +221,8 @@ class AgentTool(BaseTool[str]):
                 ``custom_tools``.
             max_turns: Turn budget for the sub-agent's tool loop. ``None``
                 keeps the agent default (``DEFAULT_MAX_TURNS``).
+            confirm_tools: Tools the sub-agent asks about although they
+                normally run directly.
         """
         super().__init__(
             name=name,
@@ -256,6 +259,7 @@ class AgentTool(BaseTool[str]):
         self._restrict_tools = restrict_tools
         self._skill_names = list(skill_names) if skill_names is not None else None
         self._max_turns = max_turns
+        self._confirm_tools = list(confirm_tools or ())
 
         # Compression Configuration
         self._enable_compression = enable_compression
@@ -424,6 +428,7 @@ class AgentTool(BaseTool[str]):
             max_turns=(
                 self._max_turns if self._max_turns is not None else DEFAULT_MAX_TURNS
             ),
+            confirm_tools=self._confirm_tools,
         )
 
     def execute(self, task: str, context: str) -> str:
@@ -758,6 +763,7 @@ class AgentTool(BaseTool[str]):
         available_tools: Optional[list[BaseTool]] = None,
         skill_names: Optional[list[str]] = None,
         max_turns: Optional[int] = None,
+        confirm_tools: Optional[list[str]] = None,
     ) -> "AgentTool":
         """
         Create an AgentTool from a SubagentConfig.
@@ -789,6 +795,8 @@ class AgentTool(BaseTool[str]):
                 executor, ``/command`` agents) get every skill automatically.
             max_turns: Turn budget declared in the sub-agent's YAML. ``None``
                 means the sub-agent inherits the workflow/harness budget.
+            confirm_tools: Tools the sub-agent asks about although they
+                normally run directly.
 
         Returns:
             Configured AgentTool instance.
@@ -838,6 +846,7 @@ class AgentTool(BaseTool[str]):
             restrict_tools=bool(tool_names),
             skill_names=skill_names or [],
             max_turns=max_turns,
+            confirm_tools=confirm_tools,
         )
 
     def get_interruption_message(self, task: str, **kwargs: Any) -> str:

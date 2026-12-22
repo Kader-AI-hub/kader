@@ -39,6 +39,7 @@ class ReActAgent(BaseAgent):
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        confirm_tools: Optional[list[str]] = None,
     ) -> None:
         # Resolve tools for prompt context if necessary
         # The base agent handles tool registration, but for the prompt template
@@ -81,6 +82,7 @@ class ReActAgent(BaseAgent):
             inject_skills=inject_skills,
             callbacks=callbacks,
             max_turns=max_turns,
+            confirm_tools=confirm_tools,
         )
 
 
@@ -110,6 +112,7 @@ class PlanningAgent(BaseAgent):
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        confirm_tools: Optional[list[str]] = None,
     ) -> None:
         # Ensure TodoTool is available
         _todo_tool = TodoTool()
@@ -149,4 +152,5 @@ class PlanningAgent(BaseAgent):
             inject_skills=inject_skills,
             callbacks=callbacks,
             max_turns=max_turns,
+            confirm_tools=confirm_tools,
         )
