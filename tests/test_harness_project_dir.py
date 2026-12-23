@@ -47,6 +47,9 @@ class _DummyUI:
     def subagent_start(self, agent_name: str) -> None: ...
     def subagent_end(self, agent_name: str) -> None: ...
 
+    def can_ask(self) -> bool:
+        return False
+
     async def choice(self, message, options):
         return None
 

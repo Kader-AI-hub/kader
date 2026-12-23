@@ -37,8 +37,8 @@ class AskUserTool(BaseTool[str]):
         ui: The harness UI to ask through. Without one, questions are read
             from an interactive stdin.
 
-    A UI may define ``can_ask() -> bool`` to say that no one can answer, in
-    which case the questions are reported as unanswered without blocking.
+    When the UI's ``can_ask()`` returns ``False``, the questions are reported as
+    unanswered without blocking.
     """
 
     # Cutting a user's answer short would change their decision.
@@ -174,8 +174,7 @@ class AskUserTool(BaseTool[str]):
 
     def _check_input_available(self) -> None:
         if self._ui is not None:
-            can_ask = getattr(self._ui, "can_ask", None)
-            if can_ask is not None and not can_ask():
+            if not self._ui.can_ask():
                 raise _Aborted
         elif sys.stdin is None or not sys.stdin.isatty():
             raise _Aborted

@@ -29,6 +29,9 @@ class FakeUI:
     def start_spinner(self):
         self.events.append("start")
 
+    def can_ask(self):
+        return True
+
     async def choice(self, message, options):
         self.menus.append((message, list(options)))
         pick = self.picks.pop(0) if self.picks else None
@@ -122,6 +125,16 @@ async def test_ui_that_cannot_ask_returns_without_prompting():
     result = await _ask(ui, choices=[["red"]])
     assert "(unanswered)" in result
     assert ui.prompts == [] and ui.menus == []
+
+
+def test_built_in_uis_implement_the_whole_protocol():
+    from cli.app import KaderApp
+    from kader.cli.app import ChatUI
+    from kader.harness.ui import HarnessUI
+    from kader.harness.yaml_harness import PlainUI
+
+    for ui in (KaderApp, ChatUI, PlainUI):
+        assert issubclass(ui, HarnessUI), ui.__name__
 
 
 def test_no_ui_and_no_terminal_is_unanswered(monkeypatch):

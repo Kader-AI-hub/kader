@@ -185,7 +185,7 @@ from kader.tools import AskUserTool
 registry.register(AskUserTool(ui))
 ```
 
-A custom `HarnessUI` can define `can_ask() -> bool` and return `False` when no one is there to answer.
+Every `HarnessUI` implements `can_ask() -> bool`. Return `False` when no one is there to answer.
 
 ## Agent Tool (Sub-agents)
 

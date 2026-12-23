@@ -120,6 +120,10 @@ class HeadlessUI:
 
     # ── Harness-loop input ───────────────────────────────────────────
 
+    def can_ask(self) -> bool:
+        """No one is there to answer."""
+        return False
+
     async def choice(
         self, message: str, options: Sequence[tuple[str, str]]
     ) -> str | None:

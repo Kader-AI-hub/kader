@@ -569,6 +569,10 @@ class KaderApp(BaseHarness):
 
     # ── HarnessUI: harness-loop input ────────────────────────────────
 
+    def can_ask(self) -> bool:
+        """Whether someone is at the terminal to answer."""
+        return sys.stdin is not None and sys.stdin.isatty()
+
     async def choice(
         self,
         message: str,
