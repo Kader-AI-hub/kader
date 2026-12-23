@@ -150,18 +150,10 @@ def test_resolve_without_walk_up_uses_exact_dir(tmp_path: Path) -> None:
     assert resolve_project_kader_dir(project, walk_up=True) == tmp_path / ".kader"
 
 
-def test_resolve_walk_up_falls_back_when_none_found(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_resolve_walk_up_falls_back_when_none_found(tmp_path: Path) -> None:
     project = _tree(tmp_path, "project")
 
-    # The temp dir can sit under a home folder that has its own .kader, so
-    # make the search come up empty rather than depend on the machine.
-    monkeypatch.setattr(
-        "kader.harness.project.find_closest_kader_dir", lambda anchor: None
-    )
-
-    # No .kader found above → exact dir is returned
+    # No .kader anywhere above (inside the temp tree) → exact dir is returned
     assert resolve_project_kader_dir(project, walk_up=True) == project / ".kader"
 
 

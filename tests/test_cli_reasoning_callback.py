@@ -187,8 +187,7 @@ def test_emit_reasoning_prints_literally_and_restores_spinner() -> None:
     # Rich markup must not be parsed: the body shows up literally
     assert "watch out for [brackets] and [not markup]" in text
     # Rendered as a bordered panel, like the other TUI blocks
-    # Rich draws square corners on legacy Windows consoles
-    assert ("╭" in text and "╰" in text) or ("┌" in text and "└" in text)
+    assert "╭" in text and "╰" in text
     # Spinner paused around the print, then resumed
     assert calls == ["stop", "start"]
 

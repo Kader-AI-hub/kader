@@ -253,10 +253,8 @@ class TestCommandExecutorTool:
         self, mock_subprocess_popen, mock_platform_system
     ):
         """Test command execution that raises an exception."""
-        # Mock platform and subprocess to raise a general exception.
-        # "Windows" takes the pipe-based path; the Linux path imports termios,
-        # which would fail first on a Windows machine.
-        mock_platform_system.return_value = "Windows"
+        # Mock platform and subprocess to raise a general exception
+        mock_platform_system.return_value = "Linux"
         mock_subprocess_popen.side_effect = Exception("Unexpected error")
 
         tool = CommandExecutorTool()

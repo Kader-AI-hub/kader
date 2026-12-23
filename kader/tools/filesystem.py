@@ -12,7 +12,6 @@ import json
 import os
 import re
 import subprocess
-import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -37,10 +36,6 @@ from kader.tools.utils import (
     format_content_with_line_numbers,
     perform_string_replacement,
 )
-
-# Per-file locks for platforms without fcntl, shared by all backend instances.
-_THREAD_LOCKS: dict[str, threading.Lock] = {}
-_THREAD_LOCKS_GUARD = threading.Lock()
 
 
 class FilesystemBackend(BackendProtocol):
@@ -68,15 +63,14 @@ class FilesystemBackend(BackendProtocol):
             virtual_mode: Whether to treat paths as virtual absolute paths under cwd.
             max_file_size_mb: Maximum file size in MB for search/read guards.
             use_file_lock: Acquire an advisory file lock around edit() to serialize
-                concurrent modifications. On platforms without fcntl the lock
-                only covers threads of the current process.
+                concurrent modifications. Ignored on platforms without fcntl.
             include_mtime: When True, read() appends a footer containing the file's
                 st_mtime_ns token, enabling edit() freshness checks.
         """
         self.cwd = Path(root_dir).resolve() if root_dir else Path.cwd()
         self.virtual_mode = virtual_mode
         self.max_file_size_bytes = max_file_size_mb * 1024 * 1024
-        self.use_file_lock = use_file_lock
+        self.use_file_lock = use_file_lock and fcntl is not None
         self.include_mtime = include_mtime
 
     def _resolve_path(self, key: str) -> Path:
@@ -118,19 +112,11 @@ class FilesystemBackend(BackendProtocol):
         The lock is implemented with a sibling lock file so that O_NOFOLLOW
         semantics on the target are not compromised. The lock file is removed
         after the lock is released to avoid leaving stale files in the workspace.
-        On platforms without fcntl, an in-process thread lock is used instead.
-        When use_file_lock is False, this is a no-op context manager.
+        On platforms without fcntl or when use_file_lock is False, this is a
+        no-op context manager.
         """
-        if not self.use_file_lock:
+        if not self.use_file_lock or fcntl is None:
             yield
-            return
-
-        if fcntl is None:
-            key = os.path.normcase(resolved_path)
-            with _THREAD_LOCKS_GUARD:
-                lock = _THREAD_LOCKS.setdefault(key, threading.Lock())
-            with lock:
-                yield
             return
 
         lock_path = resolved_path.parent / f".kader-lock.{resolved_path.name}"
