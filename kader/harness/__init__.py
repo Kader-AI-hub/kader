@@ -29,12 +29,16 @@ from typing import Any
 from .base import BaseHarness
 from .callbacks import SubagentTrackerCallback, load_callbacks_from_settings
 from .commands import (
+    SERVICES,
     BaseCommand,
     ConnectCommand,
     InitializeCommand,
     RefreshCommand,
+    ServiceSpec,
     UpdateCommand,
     check_outdated,
+    connect_entries,
+    resolve_env_key,
 )
 from .context import HarnessContext
 from .project import find_closest_kader_dir, resolve_project_kader_dir
@@ -94,12 +98,16 @@ __all__ = [
     "ensure_settings_file",
     "migrate_settings",
     # Commands
+    "SERVICES",
     "BaseCommand",
     "ConnectCommand",
     "InitializeCommand",
     "RefreshCommand",
+    "ServiceSpec",
     "UpdateCommand",
     "check_outdated",
+    "connect_entries",
+    "resolve_env_key",
     # Callbacks
     "SubagentTrackerCallback",
     "load_callbacks_from_settings",

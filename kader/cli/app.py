@@ -3,7 +3,7 @@
 Usage:
   kader                    Launch the interactive Kader AI coding agent
   kader chat -q "..."      Send a one-shot query to the AI agent (no persistence)
-  kader connect            Connect an LLM provider by setting its API key
+  kader connect            Connect a provider or service by setting its API key
   kader init               Initialize .kader directory and generate KADER.md
   kader model              Show and switch LLM models
   kader sessions           List saved sessions and resume one
@@ -31,13 +31,16 @@ from tenacity import RetryError
 from kader.config import ENV_FILE_PATH, initialize_kader_config, save_env_var
 from kader.harness import (
     KADER_THEME,
+    SERVICES,
     WELCOME_BANNER,
     BaseHarness,
     HarnessConfigError,
     SessionsMetadataManager,
     check_outdated,
+    connect_entries,
     load_settings,
     migrate_settings,
+    resolve_env_key,
     run_yaml_harness,
     save_settings,
 )
@@ -597,38 +600,47 @@ def connect_cmd(
         None,
         "--provider",
         "-p",
-        help="Provider name (e.g., 'openai', 'google', 'anthropic'). Skips selection prompt.",
+        help=(
+            "Provider or service name (e.g., 'openai', 'google', 'tavily'). "
+            "Skips selection prompt."
+        ),
     ),
 ) -> None:
-    """Connect an LLM provider by setting its API key."""
-    provider_names = list(LLMProviderFactory.PROVIDERS.keys())
-    provider_names_lower = {p.lower(): p for p in provider_names}
+    """Connect a provider or service by setting its API key."""
+    entries = connect_entries()
+    entry_names = [name for name, _, _ in entries]
+    entry_names_lower = {name.lower(): name for name in entry_names}
 
-    # Step 1: Determine provider
-    if provider and provider.lower() in provider_names_lower:
-        provider_name = provider_names_lower[provider.lower()]
+    # Step 1: Determine entry
+    if provider and provider.lower() in entry_names_lower:
+        provider_name = entry_names_lower[provider.lower()]
     else:
         console.print()
-        console.print("  [bold cyan]Connect a Provider[/bold cyan]")
-        console.print("  [dim]Select a provider below to set its API key.[/dim]")
+        console.print("  [bold cyan]Connect a Provider or Service[/bold cyan]")
+        console.print("  [dim]Select an entry below to set its API key.[/dim]")
         console.print()
-        for i, name in enumerate(provider_names, 1):
-            env_key = LLMProviderFactory.get_provider_env_key(name)
-            console.print(f"  [{i}] {name.title()} \u2014 {env_key}")
+        for i, (name, env_key, suffix) in enumerate(entries, 1):
+            console.print(f"  [{i}] {name.title()} \u2014 {env_key}{suffix}")
         console.print()
         try:
-            choice = input("  Provider (number): ").strip()
+            choice = input("  Provider or service (number): ").strip()
             idx = int(choice) - 1
-            if 0 <= idx < len(provider_names):
-                provider_name = provider_names[idx]
+            if 0 <= idx < len(entries):
+                provider_name = entries[idx][0]
             else:
                 console.print("  [kader.red]\u2717[/kader.red] Invalid selection.")
                 raise typer.Exit(code=1)
         except (ValueError, EOFError, KeyboardInterrupt):
-            console.print("  [dim]Provider selection cancelled.[/dim]")
+            console.print("  [dim]Selection cancelled.[/dim]")
             raise typer.Exit()
 
-    env_key = LLMProviderFactory.get_provider_env_key(provider_name)
+    try:
+        env_key = resolve_env_key(provider_name)
+    except ValueError:
+        console.print(
+            f"  [kader.red]\u2717[/kader.red] Unknown provider or service: {provider_name}"
+        )
+        raise typer.Exit(code=1)
 
     # Step 2: Prompt for API key
     console.print()
@@ -657,9 +669,13 @@ def connect_cmd(
             " connected successfully!"
         )
         console.print(f"  [dim]API key saved to {ENV_FILE_PATH}[/dim]")
-        console.print(
-            "  [dim]Use [/dim][bold]kader model[/bold][dim] to browse available models.[/dim]"
-        )
+        if provider_name in SERVICES:
+            console.print(f"  [dim]{SERVICES[provider_name].success_hint}[/dim]")
+        else:
+            console.print(
+                "  [dim]Use [/dim][bold]kader model[/bold][dim] to browse available"
+                " models.[/dim]"
+            )
     else:
         console.print(
             f"  [kader.red]\u2717[/kader.red] Failed to save API key for {provider_name.title()}."
