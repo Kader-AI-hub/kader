@@ -164,6 +164,29 @@ todo.execute(
 result = todo.execute(action="read", todo_id="project-tasks")
 ```
 
+## Ask User Tool
+
+`AskUserTool` (`ask_user`) lets an agent put a decision to the user instead of guessing. The interactive harness gives it to the **planner** only; sub-agents don't get it. A project's own custom planner tool named `ask_user` takes precedence over the built-in one.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `questions` | array of strings | Questions to ask, in order (required) |
+| `choices` | array of string arrays | Suggested answers, index-aligned with `questions`; `[]` means free text |
+
+- The user can always answer in their own words. Menus include an "Other" entry, and a numbered text prompt accepts any other reply as typed. A number outside the list is asked again, up to 3 attempts.
+- It runs without the y/n tool confirmation, and its output is never compressed.
+- If nobody can answer (no terminal, EOF, Ctrl-C), the remaining questions come back as `(unanswered)` and the model is told to proceed with stated assumptions.
+
+To use it in your own agent, pass a `HarnessUI`, or nothing to read from stdin:
+
+```python
+from kader.tools import AskUserTool
+
+registry.register(AskUserTool(ui))
+```
+
+Every `HarnessUI` implements `can_ask() -> bool`. Return `False` when no one is there to answer.
+
 ## Agent Tool (Sub-agents)
 
 Spawn sub-agents with isolated memory for specific tasks:

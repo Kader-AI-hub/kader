@@ -63,6 +63,7 @@ class MyUI:
     def command_input(self): return None
     def subagent_start(self, agent_name): pass
     def subagent_end(self, agent_name): pass
+    def can_ask(self): return False
     async def choice(self, message, options): return None
     async def prompt(self, text): return ""
 

@@ -13,6 +13,9 @@ Two kinds of methods exist:
 * **Asynchronous** methods (``choice``, ``prompt``) because they are awaited by
   the harness main loop itself.
 
+``can_ask`` is the one synchronous harness-loop method: it only reports whether
+``choice`` and ``prompt`` can currently be answered.
+
 Implementations may be the harness object itself (``self.ui = self``), which is
 what :class:`~kader.harness.base.BaseHarness` does by default.
 """
@@ -141,6 +144,15 @@ class HarnessUI(Protocol):
         ...
 
     # ── Harness-loop input ───────────────────────────────────────────
+
+    def can_ask(self) -> bool:
+        """Whether someone can answer ``choice`` or ``prompt`` right now.
+
+        Must not block. Return ``False`` when no one is there to answer, such
+        as in a headless run or once piped stdin is exhausted: the ``ask_user``
+        tool then reports its questions as unanswered instead of asking them.
+        """
+        ...
 
     async def choice(
         self,

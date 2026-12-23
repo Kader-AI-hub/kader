@@ -415,6 +415,10 @@ class BaseTool(ABC, Generic[T]):
                     return f.read()
     """
 
+    #: Whether agents may compress this tool's output before the model sees
+    #: it. Turn off when every word matters, as with a user's own answer.
+    compress_output: bool = True
+
     def __init__(
         self,
         name: str,

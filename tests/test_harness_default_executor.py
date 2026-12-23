@@ -379,3 +379,45 @@ def test_prompt_defaults_to_executor_enabled() -> None:
     rendered = _render(subagents=[{"name": "worker", "objective": "w"}])
 
     assert 'Use the general "executor" sub-agent' in rendered
+
+
+@pytest.mark.parametrize("has_custom", [False, True])
+def test_planner_gets_ask_user_unless_the_project_has_one(monkeypatch, has_custom):
+    import kader.harness.base as base_mod
+    from kader.tools import AskUserTool
+
+    captured: dict[str, object] = {}
+
+    class _Recorder:
+        def __init__(self, **kw) -> None:
+            captured.update(kw)
+            self.session_id = "rec"
+
+    custom = AskUserTool()
+    monkeypatch.setattr(base_mod, "PlannerExecutorWorkflow", _Recorder)
+    monkeypatch.setattr(
+        base_mod,
+        "load_tools_from_settings",
+        lambda *args, **kwargs: ([custom] if has_custom else [], [], []),
+    )
+    monkeypatch.setattr(
+        base_mod.LLMProviderFactory,
+        "create_provider",
+        lambda model, **kwargs: object(),
+        raising=False,
+    )
+
+    class _Harness(BaseHarness):
+        name = "ask_user_wiring"
+        valid_agent_ids: set[str] = set()
+
+        def __init__(self) -> None:
+            self.ui = _DummyUI()
+            super().__init__()
+
+    _Harness()
+
+    tools = [t for t in captured["planner_tools"] if t.name == "ask_user"]
+    assert len(tools) == 1
+    assert (tools[0] is custom) is has_custom
+    assert not any(t.name == "ask_user" for t in captured["executor_tools"])

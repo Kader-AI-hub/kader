@@ -12,6 +12,7 @@ from kader.tools.exec_commands import (
 )
 
 from .agent import AgentTool
+from .ask_user import AskUserTool
 from .base import (
     # Core classes
     BaseTool,
@@ -119,6 +120,7 @@ def get_cached_default_registry() -> ToolRegistry:
 
 
 __all__ = [
+    "AskUserTool",
     # Core classes
     "BaseTool",
     "FunctionTool",

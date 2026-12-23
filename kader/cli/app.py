@@ -496,6 +496,10 @@ class ChatUI:
 
     # ── Harness-loop input ───────────────────────────────────────────
 
+    def can_ask(self) -> bool:
+        """Whether someone can answer an ``ask_user`` question."""
+        return sys.stdin is not None and sys.stdin.isatty()
+
     async def choice(
         self, message: str, options: Sequence[tuple[str, str]]
     ) -> str | None:
