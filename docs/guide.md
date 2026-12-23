@@ -122,7 +122,7 @@ uv sync
 Once the CLI is running:
 
 1. Type any question to start chatting with the agent
-2. Use `/connect` to set up a provider's API key interactively
+2. Use `/connect` to set up a provider's or service's API key interactively
 3. Use `/help` to see available commands
 4. Use `/models` to switch models per agent (main or sub)
 5. Run terminal commands directly by prefixing with `!` (e.g., `!ls -la`)
@@ -131,7 +131,7 @@ Once the CLI is running:
 
 | Command | Description |
 |---------|-------------|
-| `/connect` | Connect a provider by setting its API key |
+| `/connect` | Connect a provider or service by setting its API key |
 | `/help` | Show command reference |
 | `/models` | Switch models per agent (main/sub) |
 | `/clear` | Clear conversation |

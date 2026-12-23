@@ -56,7 +56,7 @@ python -m cli
 
 | Command | Description |
 |---------|-------------|
-| `/connect` | Connect a provider by setting its API key |
+| `/connect` | Connect a provider or service by setting its API key |
 | `/help` | Show command reference |
 | `/models` | Show and switch available models |
 | `/clear` | Clear conversation and create new session |
@@ -72,13 +72,13 @@ python -m cli
 
 ## Connect Command
 
-The `/connect` command provides an interactive way to set up provider API keys without manually editing files:
+The `/connect` command provides an interactive way to set up provider and service API keys without manually editing files:
 
-1. **Provider selection** — Shows an interactive list of all supported providers with arrow-key navigation
-2. **API key input** — Prompts you to enter or paste the API key for the selected provider
+1. **Entry selection** — Shows an interactive list of all supported providers plus the Tavily web-search service with arrow-key navigation
+2. **API key input** — Prompts you to enter or paste the API key for the selected entry
 3. **Automatic saving** — Saves the key to `~/.kader/.env` and loads it into the current session
 
-After connecting a provider, use `/models` to browse available models from that provider.
+After connecting a provider, use `/models` to browse available models from that provider. After connecting Tavily, `web_search` / `web_fetch` use Tavily instead of Ollama.
 
 ## Keyboard Shortcuts
 
@@ -662,7 +662,7 @@ harness that pins `main_agent_*` / `sub_agent_*` in code keeps its model (see
 
 ### Environment Variables
 
-API keys can be set interactively using `/connect` in the CLI. Alternatively, set them directly:
+API keys can be set interactively using `/connect` in the CLI (including the Tavily web-search service), or with `kader connect -p <name>`. Alternatively, set them directly:
 
 ```bash
 # Ollama Cloud (get from https://ollama.com/settings)
@@ -670,6 +670,9 @@ export OLLAMA_API_KEY="your-ollama-api-key"
 
 # Google Gemini
 export GOOGLE_API_KEY="your-google-api-key"
+
+# Tavily web search (get from https://app.tavily.com)
+export TAVILY_API_KEY="your-tavily-api-key"
 
 # Other providers...
 export ANTHROPIC_API_KEY="your-anthropic-api-key"

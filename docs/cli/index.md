@@ -17,7 +17,7 @@ The `kader` command-line tool provides one-shot operations without entering an i
 | `kader sessions` | List saved sessions and resume one (supports `--resume <id>`) |
 | `kader run --yaml FILE [QUERY]` | Run a harness described by a YAML file (plain output, no fancy UI) |
 | `kader update` | Check for and install updates |
-| `kader connect` | Connect an LLM provider by setting its API key (supports `--provider`) |
+| `kader connect` | Connect a provider or service by setting its API key (supports `--provider`) |
 | `kader --version` / `-v` | Show the installed version |
 | `kader --help` | Show help with all commands |
 
@@ -32,15 +32,16 @@ kader chat --query "Create a README.md for this project"
 
 ### kader connect
 
-Connect an LLM provider by saving its API key to `~/.kader/.env`.
+Connect a provider or service by saving its API key to `~/.kader/.env`.
 
 ```bash
-# Interactive provider selection
+# Interactive selection (providers plus the Tavily web-search service)
 kader connect
 
 # Skip selection, go straight to API key prompt
 kader connect --provider openai
 kader connect -p anthropic
+kader connect -p tavily
 ```
 
 ### kader model
@@ -146,7 +147,7 @@ kader
 
 | Command     | Description                                                   |
 | ----------- | ------------------------------------------------------------- |
-| `/connect`  | Connect a provider by setting its API key                     |
+| `/connect`  | Connect a provider or service by setting its API key           |
 | `/help`     | Show command reference                                        |
 | `/models`   | Switch models per agent (main/sub)                            |
 | `/clear`    | Clear conversation and create new session                     |
@@ -599,13 +600,13 @@ Use `/refresh` to reload settings and callbacks without restarting the CLI.
 
 ## Connect Command
 
-The `/connect` command provides an interactive way to set up provider API keys without manually editing `~/.kader/.env`:
+The `/connect` command provides an interactive way to set up provider and service API keys without manually editing `~/.kader/.env`:
 
-1. **Provider selection** — Shows an interactive radio-button list of all supported providers with arrow-key navigation
-2. **API key input** — Prompts you to enter or paste the API key for the selected provider
+1. **Entry selection** — Shows an interactive radio-button list of all supported providers plus the Tavily web-search service with arrow-key navigation
+2. **API key input** — Prompts you to enter or paste the API key for the selected entry
 3. **Automatic saving** — Saves the key to `~/.kader/.env` and loads it into the current session
 
-After connecting a provider, use `/models` to browse available models from that provider.
+After connecting a provider, use `/models` to browse available models from that provider. After connecting Tavily, `web_search` / `web_fetch` use Tavily instead of Ollama.
 
 ## Model Selection
 
@@ -681,7 +682,7 @@ You can also manually check for updates using the `/update` command:
 
 ### Setting API Keys
 
-API keys can be set interactively using `/connect` in the CLI. Alternatively, set them directly:
+API keys can be set interactively using `/connect` in the CLI (including the Tavily web-search service), or with `kader connect -p <name>`. Alternatively, set them directly:
 
 ```bash
 # Ollama Cloud (get from https://ollama.com/settings)
@@ -689,6 +690,9 @@ export OLLAMA_API_KEY="your-ollama-api-key"
 
 # Google Gemini
 export GOOGLE_API_KEY="your-google-api-key"
+
+# Tavily web search (get from https://app.tavily.com)
+export TAVILY_API_KEY="your-tavily-api-key"
 
 # Other providers...
 export ANTHROPIC_API_KEY="your-anthropic-api-key"

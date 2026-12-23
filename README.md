@@ -24,7 +24,7 @@ Kader is an intelligent coding agent designed to assist with software developmen
   - `kader sessions` - List saved sessions and resume one
   - `kader run --yaml FILE [QUERY]` - Run a harness described by a YAML file (plain output)
   - `kader update` - Check for and install updates
-  - `kader connect` - Connect an LLM provider by setting its API key
+  - `kader connect` - Connect a provider or service by setting its API key
 - 🛠️ **Tool Integration** - File system, command execution, web search, and more.
 - 🧠 **Memory Management** - State persistence, conversation history, and isolated sub-agent memory.
 - 🔁 **Session Management** - Save and load conversation sessions.
@@ -99,7 +99,7 @@ kader init       # Initialize .kader directory
 kader model      # Show and switch LLM models
 kader sessions   # List saved sessions and resume one
 kader update     # Check for and install updates
-kader connect    # Set up provider API keys
+kader connect    # Set up provider or service API keys
 kader chat -q "Write a hello world in Python"  # One-shot query
 kader run --yaml my-harness.yaml "Do a thing"  # YAML harness, plain output
 kader run --yaml my-harness.yaml               # YAML harness, stdin loop
@@ -115,7 +115,7 @@ Once the CLI is running:
 
 1. Type any question to start chatting with the agent.
 2. Use `/help` to see available commands.
-3. Use `/connect` to set up a provider's API key interactively.
+3. Use `/connect` to set up a provider's or service's API key interactively.
 4. Use `/models` to check and interactively switch available models.
 5. Run terminal commands directly by prefixing with `!` (e.g. `!ls -la`).
 
@@ -130,7 +130,7 @@ The application automatically loads environment variables from `~/.kader/.env`:
 - `OLLAMA_API_KEY`: API key for Ollama Cloud (for cloud models at ollama.com). Get your key from https://ollama.com/settings
 - `GOOGLE_API_KEY`: API key for Google Gemini (required for Google Provider).
 - `ANTHROPIC_API_KEY`: API key for Anthropic Claude (required for Anthropic Provider).
-- `TAVILY_API_KEY`: Tavily API key (https://app.tavily.com). Switches the `web_search` / `web_fetch` tools from Ollama to Tavily.
+- `TAVILY_API_KEY`: Tavily API key (https://app.tavily.com). Switches the `web_search` / `web_fetch` tools from Ollama to Tavily. Set it with `/connect` or `kader connect -p tavily`.
 - Additional variables can be added to the `.env` file and will be automatically loaded.
 
 ### Memory and Sessions
@@ -306,14 +306,14 @@ See [`kader/harness/README.md`](kader/harness/README.md) for the full layout, th
 | `kader sessions` | List saved sessions and resume a session |
 | `kader run --yaml FILE [QUERY]` | Run a harness described by a YAML file (plain output, no fancy UI) |
 | `kader update` | Check for and install updates |
-| `kader connect` | Connect an LLM provider by setting its API key |
+| `kader connect` | Connect a provider or service by setting its API key |
 | `kader --version` / `-v` | Show the installed version |
 
 ### Interactive CLI Commands
 
 | Command     | Description                                                      |
 | ----------- | ---------------------------------------------------------------- |
-| `/connect`  | Connect a provider by setting its API key                        |
+| `/connect`  | Connect a provider or service by setting its API key           |
 | `/help`     | Show command reference                                           |
 | `/models`   | Show available models (Ollama local & cloud, Google & Anthropic) |
 | `/clear`    | Clear conversation and create new session                        |
