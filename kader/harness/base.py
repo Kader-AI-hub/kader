@@ -856,7 +856,7 @@ class BaseHarness:
             if not lock_file.exists():
                 await self._update_sessions_metadata()
 
-            metadata = json.loads(lock_file.read_text())
+            metadata = json.loads(lock_file.read_text(encoding="utf-8"))
 
             if not metadata:
                 ui.print_raw(

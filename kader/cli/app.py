@@ -706,7 +706,7 @@ def sessions_cmd(
             manager.update()
 
         try:
-            metadata = json.loads(lock_file.read_text())
+            metadata = json.loads(lock_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             console.print(
                 "  [kader.red]\u2717[/kader.red] "
@@ -737,7 +737,7 @@ def sessions_cmd(
         return
 
     try:
-        metadata = json.loads(lock_file.read_text())
+        metadata = json.loads(lock_file.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         console.print(
             "  [kader.red]\u2717[/kader.red] Failed to read session metadata."
