@@ -117,7 +117,8 @@ class FilesystemBackend(BackendProtocol):
 
         The lock is implemented with a sibling lock file so that O_NOFOLLOW
         semantics on the target are not compromised. The lock file is removed
-        after the lock is released to avoid leaving stale files in the workspace.
+        while the lock is still held, so that a waiting edit can tell that the
+        file it locked is gone and must lock the new one instead.
         On platforms without fcntl, an in-process thread lock is used instead.
         When use_file_lock is False, this is a no-op context manager.
         """
@@ -134,28 +135,43 @@ class FilesystemBackend(BackendProtocol):
             return
 
         lock_path = resolved_path.parent / f".kader-lock.{resolved_path.name}"
-        fd = -1
+        fd = self._acquire_lock_file(lock_path)
         try:
-            flags = os.O_RDWR | os.O_CREAT
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            fd = os.open(lock_path, flags, 0o644)
-            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            if fd >= 0:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
             try:
                 lock_path.unlink(missing_ok=True)
             except OSError:
                 pass
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _acquire_lock_file(lock_path: Path) -> int:
+        """Lock the file at ``lock_path`` and return its descriptor.
+
+        The previous holder may remove the file while this call waits for it,
+        so the lock only counts if ``lock_path`` still names the locked file.
+        """
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        while True:
+            fd = os.open(lock_path, flags, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                if os.path.samestat(os.fstat(fd), os.lstat(lock_path)):
+                    return fd
+            except FileNotFoundError:
+                pass  # removed by the previous holder: lock the new file
+            except BaseException:
+                os.close(fd)
+                raise
+            os.close(fd)
 
     def _atomic_write(
         self,

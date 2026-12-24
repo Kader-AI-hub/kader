@@ -272,6 +272,46 @@ class TestFileLocking:
             assert "B\n" not in content
             assert "C\n" not in content
 
+    def test_lock_is_exclusive_when_an_edit_was_already_waiting(self):
+        """A later edit must not get in while a former waiter holds the lock."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backend = FilesystemBackend(root_dir=temp_dir, use_file_lock=True)
+            target = Path(temp_dir) / "queued.txt"
+            entered = [threading.Event() for _ in range(3)]
+            release = [threading.Event() for _ in range(3)]
+
+            def hold(i: int) -> None:
+                with backend._file_lock(target):
+                    entered[i].set()
+                    release[i].wait(10)
+
+            threads = [
+                threading.Thread(target=hold, args=(i,), daemon=True) for i in range(3)
+            ]
+            try:
+                threads[0].start()
+                assert entered[0].wait(10)
+                threads[1].start()
+                assert not entered[1].wait(0.3)  # waiting for the first
+
+                release[0].set()
+                threads[0].join(10)
+                assert entered[1].wait(10)
+
+                threads[2].start()
+                assert not entered[2].wait(0.3)  # the second still holds it
+
+                release[1].set()
+                assert entered[2].wait(10)
+            finally:
+                for event in release:
+                    event.set()
+                for thread in threads:
+                    if thread.ident is not None:
+                        thread.join(10)
+
+            assert list(Path(temp_dir).iterdir()) == []
+
     def test_lock_file_is_removed_after_edit(self):
         """No stale .kader-lock file must remain after edit() finishes."""
         with tempfile.TemporaryDirectory() as temp_dir:
