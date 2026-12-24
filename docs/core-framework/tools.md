@@ -196,16 +196,20 @@ from kader.tools import AgentTool
 from kader.agent import BaseAgent
 from kader.providers import OllamaProvider
 
-agent_tool = AgentTool()
+agent_tool = AgentTool(
+    name="researcher",
+    provider=OllamaProvider(model="llama3.2"),
+)
 
 parent_agent = BaseAgent(
     name="ParentAgent",
+    system_prompt="Delegate research to the researcher tool.",
     tools=[agent_tool],
     provider=OllamaProvider(model="llama3.2"),
 )
 
 response = parent_agent.invoke(
-    "Use the agent tool to research Python async patterns"
+    "Use the researcher tool to research Python async patterns"
 )
 ```
 
@@ -445,7 +449,7 @@ Commands are loaded from:
 Create your own tools by subclassing `BaseTool`:
 
 ```python
-from kader.tools import BaseTool, ParameterSchema, ToolResult
+from kader.tools import BaseTool, ParameterSchema
 
 class WeatherTool(BaseTool):
     def __init__(self):
@@ -468,16 +472,20 @@ class WeatherTool(BaseTool):
             ],
         )
 
-    def execute(self, city: str, units: str = "celsius") -> ToolResult:
+    def execute(self, city: str, units: str = "celsius") -> str:
         weather_data = get_weather(city, units)
-        return ToolResult(
-            status="success",
-            content=f"Weather in {city}: {weather_data}",
-        )
+        return f"Weather in {city}: {weather_data}"
+
+    async def aexecute(self, city: str, units: str = "celsius") -> str:
+        return self.execute(city, units)
+
+    def get_interruption_message(self, city: str = "", **kwargs) -> str:
+        return f"Get the weather in {city}?"
 
 weather_tool = WeatherTool()
 agent = BaseAgent(
     name="WeatherBot",
+    system_prompt="You report the weather.",
     tools=[weather_tool],
     provider=OllamaProvider(model="llama3.2"),
 )

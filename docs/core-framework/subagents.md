@@ -266,8 +266,6 @@ config = SubagentConfig(
     skills=["my-skill"],  # skills it may load; None/[] = none
     max_turns=8,          # turn budget for this sub-agent; None = inherit
 )
-    tools=["read_file", "execute_command", "grep"],
-)
 ```
 
 ### PlannerExecutorWorkflow with Subagents
