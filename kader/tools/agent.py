@@ -69,9 +69,9 @@ class PersistentSlidingWindowConversationManager(SlidingWindowConversationManage
             # but best effort here:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
             save_conversation_messages(self.file_path, messages_dicts)
-        except Exception:
+        except Exception as exc:
             # Best effort save
-            pass
+            logger.warning(f"Could not save a sub-agent's conversation: {exc}")
 
     def add_message(self, message: Any) -> Any:
         # Call super
@@ -119,8 +119,8 @@ class PersistentHierarchicalConversationManager(HierarchicalConversationManager)
             messages_dicts = [msg.message for msg in self._messages]
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
             save_conversation_messages(self.file_path, messages_dicts)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(f"Could not save a sub-agent's conversation: {exc}")
 
     def add_message(self, message: Any) -> Any:
         result = super().add_message(message)
