@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import textwrap
+from datetime import timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
 
 from kader.harness.settings import load_settings
 from kader.harness.tools import load_tools_from_settings
@@ -47,9 +50,23 @@ def test_datetime_tool_is_subagent_only() -> None:
     assert "datetime_tool" in [t.name for t in subagent_only]
 
 
-def test_datetime_tool_executes() -> None:
+def test_datetime_tool_executes(monkeypatch) -> None:
     _skip_if_missing()
     tool, _, _, _ = _example_tool()
+
+    # Keep this a pure unit test of the tool's formatting/error handling:
+    # Windows has no system IANA database, and tzdata comes from the custom-tool
+    # dependency mechanism (#165), not from the OS or Kader's dependencies.
+    tz_module = sys.modules[type(tool).__module__]
+
+    def fake_zone_info(key: str):
+        if key == "UTC":
+            return timezone.utc
+        if key == "Asia/Tokyo":
+            return timezone(timedelta(hours=9), "Asia/Tokyo")
+        raise ZoneInfoNotFoundError(f"No time zone found with key {key}")
+
+    monkeypatch.setattr(tz_module, "ZoneInfo", fake_zone_info)
 
     utc = tool.execute()
     assert "UTC" in utc
