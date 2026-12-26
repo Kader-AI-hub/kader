@@ -192,6 +192,22 @@ def test_emit_reasoning_prints_literally_and_restores_spinner() -> None:
     assert calls == ["stop", "start"]
 
 
+def test_emit_reasoning_keeps_rounded_box_on_legacy_windows() -> None:
+    """Legacy Windows consoles substitute ROUNDED -> SQUARE unless safe_box=False."""
+    app = _bare_app()
+    # Simulate Windows console outside Windows Terminal (Rich's legacy path)
+    app.console.legacy_windows = True
+    output = app.console.file
+    assert isinstance(output, StringIO)
+
+    app._spinner_live = None
+    app._emit_reasoning("[reasoning] gpt-6 · thinking: high", "thinking")
+
+    text = output.getvalue()
+    assert "╭" in text and "╰" in text
+    assert "┌" not in text and "└" not in text
+
+
 def test_emit_reasoning_empty_body_prints_label_only() -> None:
     app = _bare_app()
     output = app.console.file
