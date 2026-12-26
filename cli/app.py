@@ -25,6 +25,7 @@ from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.shortcuts import choice as pt_choice
 from prompt_toolkit.styles import Style
+from rich import box
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
@@ -201,6 +202,8 @@ class KaderApp(BaseHarness):
                 title=title,
                 border_style="dim green",
                 padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
             )
             self.console.print(panel)
         else:
@@ -225,6 +228,8 @@ class KaderApp(BaseHarness):
                 title=r"[kader.user]\[>] You[/kader.user]",
                 border_style="magenta",
                 padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
             )
         )
 
@@ -253,6 +258,8 @@ class KaderApp(BaseHarness):
                 subtitle=subtitle,
                 border_style="cyan",
                 padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
             )
         )
 
@@ -263,7 +270,14 @@ class KaderApp(BaseHarness):
     def print_panel(self, title: str, body: str, border_style: str = "cyan") -> None:
         """Display a titled block of text."""
         self.console.print(
-            Panel(body, title=title, border_style=border_style, padding=(0, 1))
+            Panel(
+                body,
+                title=title,
+                border_style=border_style,
+                padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
+            )
         )
 
     def print_table(
@@ -376,6 +390,8 @@ class KaderApp(BaseHarness):
                 title=f"[kader.orange]{title}: {path}[/kader.orange]",
                 border_style="dark_orange",
                 padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
             )
         )
         self.console.print(
@@ -408,12 +424,16 @@ class KaderApp(BaseHarness):
             title=f"[kader.red]OLD: {path}[/kader.red]",
             border_style="red",
             padding=(0, 1),
+            box=box.ROUNDED,
+            safe_box=False,
         )
         new_panel = Panel(
             new_syntax,
             title=f"[kader.green]NEW: {path}[/kader.green]",
             border_style="green",
             padding=(0, 1),
+            box=box.ROUNDED,
+            safe_box=False,
         )
 
         self.console.print()
@@ -492,6 +512,8 @@ class KaderApp(BaseHarness):
                     ),
                     border_style="cyan",
                     padding=(0, 1),
+                    box=box.ROUNDED,
+                    safe_box=False,
                 )
             )
         else:
@@ -501,6 +523,8 @@ class KaderApp(BaseHarness):
                     title=r"[kader.yellow]\[?] Tool Confirmation[/kader.yellow]",
                     border_style="yellow",
                     padding=(0, 1),
+                    box=box.ROUNDED,
+                    safe_box=False,
                 )
             )
 
@@ -551,6 +575,8 @@ class KaderApp(BaseHarness):
                 title=f"[kader.cyan][^^] {display_name.title()} Started[/kader.cyan]",
                 border_style="cyan",
                 padding=(0, 1),
+                box=box.ROUNDED,
+                safe_box=False,
             )
         )
         self.start_spinner()
