@@ -3,6 +3,7 @@ Unit tests for the command execution tools functionality.
 """
 
 import subprocess
+import sys
 from unittest.mock import Mock, patch
 
 import pytest
@@ -322,3 +323,65 @@ class TestCommandExecutorTool:
         # Verify the result
         assert "Command executed successfully" in result
         assert "Async output" in result
+
+    @patch("platform.system")
+    @patch("subprocess.Popen")
+    def test_execute_pty_unavailable_falls_back_to_direct(
+        self, mock_subprocess_popen, mock_platform_system
+    ):
+        """Fall back to direct execution when the pty module cannot be imported.
+
+        Simulates the Windows path where `import pty` raises ImportError (via
+        termios), ensuring the import error never leaks to the user.
+        """
+        mock_platform_system.return_value = "Linux"
+        mock_subprocess_popen.side_effect = Exception("Unexpected error")
+
+        tool = CommandExecutorTool()
+        with patch.dict(sys.modules, {"pty": None}):
+            result = tool.execute(command="error_command")
+
+        assert "Execution Error: Unexpected error" in result
+        assert "No module named" not in result
+        assert "termios" not in result
+
+    @patch("platform.system")
+    def test_execute_windows_interactive_dispatches_to_winpty(
+        self, mock_platform_system
+    ):
+        """On Windows interactive execution dispatches to winpty, not pty."""
+        mock_platform_system.return_value = "Windows"
+        tool = CommandExecutorTool()
+        tool._pty_module = Mock()
+
+        with (
+            patch.object(
+                tool, "_execute_with_winpty", return_value=(0, "winpty out")
+            ) as mock_winpty,
+            patch.object(tool, "_execute_with_pty") as mock_pty,
+        ):
+            result = tool.execute(command="dir", interactive=True)
+
+        assert result == "Command executed successfully:\nwinpty out"
+        mock_winpty.assert_called_once()
+        mock_pty.assert_not_called()
+
+    @patch("subprocess.Popen")
+    def test_execute_with_winpty_fallback_when_module_missing(
+        self, mock_subprocess_popen
+    ):
+        """_execute_with_winpty falls back to direct when pywinpty is missing."""
+        mock_process = Mock()
+        mock_process.returncode = 0
+        mock_process.stdout = ["Fallback output\n"]
+        mock_process.poll.return_value = 0
+        mock_subprocess_popen.return_value = mock_process
+
+        with patch("platform.system", return_value="Windows"):
+            tool = CommandExecutorTool()
+        tool._pty_module = None
+
+        returncode, output = tool._execute_with_winpty("echo hi", 10)
+
+        assert returncode == 0
+        assert "Fallback output" in output
