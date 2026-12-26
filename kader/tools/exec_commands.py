@@ -231,20 +231,15 @@ class CommandExecutorTool(BaseTool[str]):
         Returns:
             Tuple of (return_code, captured_output)
         """
-        import pty
         import time
 
+        try:
+            import pty
+        except ImportError:
+            # `pty` imports POSIX-only `termios`; fall back when unavailable.
+            return self._execute_direct(command, timeout, output_callback)
+
         captured_output = []
-        system = platform.system().lower()
-
-        if system == "windows":
-            return self._execute_with_winpty(
-                command,
-                timeout,
-                output_callback,
-                input_callback,
-            )
-
         master_fd, slave_fd = pty.openpty()
 
         env = os.environ.copy()
@@ -320,9 +315,12 @@ class CommandExecutorTool(BaseTool[str]):
         """
         import time
 
-        import pywinpty
-
         if self._pty_module is None:
+            return self._execute_direct(command, timeout, output_callback)
+
+        try:
+            import pywinpty
+        except ImportError:
             return self._execute_direct(command, timeout, output_callback)
 
         captured_output = []
@@ -470,12 +468,18 @@ class CommandExecutorTool(BaseTool[str]):
 
         use_pty = interactive
 
-        if interactive and self._pty_module is None:
-            if platform.system().lower() == "windows":
-                use_pty = False
+        if interactive and self._pty_module is None and self._host_os == "windows":
+            use_pty = False
 
         try:
-            if use_pty:
+            if use_pty and self._host_os == "windows":
+                returncode, output = self._execute_with_winpty(
+                    command,
+                    timeout,
+                    output_callback,
+                    input_callback,
+                )
+            elif use_pty:
                 returncode, output = self._execute_with_pty(
                     command,
                     timeout,
