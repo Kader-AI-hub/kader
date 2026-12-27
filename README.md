@@ -169,6 +169,7 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 | `subagents`           | List of user-level subagents to enable       | `[]`          |
 | `use_persistence`     | Persist conversations to disk                | `false`       |
 | `interrupt_before_tool` | Pause for confirmation before running tools | `true`        |
+| `confirm_tools`       | Tools that must ask first although they normally run directly, e.g. `["edit_file", "write_file"]` | `[]` |
 
 `thinking-effort` inside a block is optional (`none` · `minimal` · `low` ·
 `medium` · `high` · `xhigh` · `max`) and sets how hard that agent reasons;

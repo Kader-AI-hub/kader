@@ -140,7 +140,8 @@ Each agent is one block holding its provider, model and thinking effort:
   "subagents": [],
   "use_persistence": false,
   "interrupt_before_tool": true,
-  "max_turns": 10
+  "max_turns": 10,
+  "confirm_tools": []
 }
 ```
 
@@ -155,6 +156,18 @@ Each agent is one block holding its provider, model and thinking effort:
 | `use_persistence` | Persist conversations to disk (when a harness does not set it in code) | `false` |
 | `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
 | `max_turns` | LLM iterations allowed in an agent's tool loop before the run is closed with a "max turns reached" summary (when a harness or sub-agent does not set it) | `10` |
+| `confirm_tools` | Tools that must ask first although they normally run directly (when a harness does not set it) | `[]` |
+
+With `interrupt_before_tool` on, `execute_command` and custom tools ask before
+they run. The built-in tools that read, search or edit files, the web tools and
+delegation to sub-agents run directly. To be asked before files change:
+
+```json
+"confirm_tools": ["edit_file", "write_file"]
+```
+
+This applies to the planner, to every sub-agent and to `/commands`. `/init` runs
+without confirmation. Names must be exact: an unknown name has no effect.
 
 `max_turns` must be a positive integer; a bad value is ignored with a warning
 and the previous default is kept. Precedence, highest first: a sub-agent's own
@@ -200,7 +213,8 @@ Settings are updated automatically when switching models via the `/models` CLI c
 
 !!! note "Harness overrides"
     A harness may pin these values in code or in a harness YAML file —
-    `use_persistence`, `interrupt_before_tool`, `max_turns`, the `main_agent` /
+    `use_persistence`, `interrupt_before_tool`, `max_turns`, `confirm_tools`,
+    the `main_agent` /
     `sub_agent` blocks and their legacy `main_agent_provider` /
     `main_agent_model` / `sub_agent_provider` / `sub_agent_model`
     shorthands. An explicit programmatic value always wins over

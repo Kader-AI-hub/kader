@@ -60,6 +60,7 @@ _OVERRIDABLE_ATTRS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
     "max_turns",
+    "confirm_tools",
     "main_agent",
     "sub_agent",
     "main_agent_provider",
@@ -88,6 +89,10 @@ class BaseHarness:
             class or in harness YAML wins over settings.json and is given to
             the planner and to every sub-agent, which may still override it
             with their own YAML ``max_turns``.
+        confirm_tools: Tools that ask for confirmation although they normally
+            run directly, such as ``edit_file``. ``None`` (the default) means
+            "take it from settings.json". Applies to the planner and to every
+            sub-agent, and only when ``interrupt_before_tool`` is on.
         main_agent_provider: Planner provider. ``None`` = from settings.json.
         main_agent_model: Planner model. ``None`` = from settings.json.
         sub_agent_provider: Executor provider. ``None`` = from settings.json.
@@ -127,6 +132,7 @@ class BaseHarness:
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
     max_turns: int | None = None
+    confirm_tools: list[str] | None = None
     main_agent_provider: str | None = None
     main_agent_model: str | None = None
     sub_agent_provider: str | None = None
@@ -383,6 +389,7 @@ class BaseHarness:
             subagents_dirs=self._subagents_dirs(),
             skills_dirs=self._skills_dirs(),
             max_turns=self.max_turns,
+            confirm_tools=self.confirm_tools,
         )
 
         if not self._current_session_id:
@@ -1143,6 +1150,7 @@ class BaseHarness:
                 # Commands have no YAML of their own: they follow the
                 # harness/settings budget.
                 max_turns=self.max_turns,
+                confirm_tools=self.confirm_tools,
             )
 
             result = await agent_tool.aexecute(

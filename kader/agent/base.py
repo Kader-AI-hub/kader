@@ -77,6 +77,7 @@ class BaseAgent:
         inject_skills: bool = True,
         callbacks: Optional[list[BaseCallback]] = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        confirm_tools: Optional[list[str]] = None,
     ) -> None:
         """
         Initialize the Base Agent.
@@ -110,6 +111,9 @@ class BaseAgent:
                 and tool executions do not count as turns. An exhausted run is
                 closed with one extra tool-free request for a summary instead
                 of returning ``None``.
+            confirm_tools: Names of tools that ask for confirmation although
+                they normally run directly, such as ``edit_file`` and
+                ``write_file``. Only used when ``interrupt_before_tool`` is on.
         """
         self.name = name
         self.system_prompt = system_prompt
@@ -117,6 +121,7 @@ class BaseAgent:
         self.retry_wait_min = retry_wait_min
         self.retry_wait_max = retry_wait_max
         self.interrupt_before_tool = interrupt_before_tool
+        self.confirm_tools = set(confirm_tools or ())
         self.tool_confirmation_callback = tool_confirmation_callback
         self.direct_execution_callback = direct_execution_callback
         self.tool_execution_result_callback = tool_execution_result_callback
@@ -515,10 +520,13 @@ class BaseAgent:
             fn_info = tool_call_dict
         tool_name = fn_info.get("name", "")
 
+        # Tools the user wants to be asked about never run directly
+        must_confirm = tool_name in self.confirm_tools
+
         # Tools flagged as direct_execution skip confirmation (e.g. TodoTool,
         # AgentTool/executor) - applies regardless of the hardcoded allowlist
         tool = self._tool_registry.get(tool_name) if self._tool_registry else None
-        if tool is not None and tool.direct_execution:
+        if tool is not None and tool.direct_execution and not must_confirm:
             self._handle_direct_execution(display_str, tool_name, tool_call_dict)
             return True, None
 
@@ -538,7 +546,7 @@ class BaseAgent:
         }
 
         # Direct execution for specific tools - applies regardless of callback
-        if tool_name in direct_execution_tools:
+        if tool_name in direct_execution_tools and not must_confirm:
             self._handle_direct_execution(display_str, tool_name, tool_call_dict)
             return True, None
 

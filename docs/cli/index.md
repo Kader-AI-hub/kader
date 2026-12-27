@@ -188,11 +188,20 @@ When you start a conversation, Kader automatically generates a title based on yo
 
 ## Tool Confirmation System
 
-Kader includes an interactive tool confirmation system that prompts for approval before executing tools:
+Kader asks for approval before it runs shell commands and custom tools:
 
 - Safe execution of potentially destructive operations
 - Simple `[Y/n/reason]` prompt for quick approval
 - Ability to provide context when rejecting a tool
+
+File reads, searches and edits, web tools and sub-agents run directly. To be asked before files change, add this to
+`~/.kader/settings.json`:
+
+```json
+"confirm_tools": ["edit_file", "write_file"]
+```
+
+Names must be exact. `/init` never asks.
 
 ## Skills System
 
@@ -648,6 +657,7 @@ Settings update automatically when switching models via `/models` — the model 
 | `callbacks`           | List of user-level callbacks to enable | `[]`          |
 | `use_persistence`     | Persist conversations (unless a harness pins it in code) | `false` |
 | `interrupt_before_tool` | Ask before running tools (unless a harness pins it in code) | `true` |
+| `confirm_tools`       | Tools that must ask first although they normally run directly | `[]` |
 
 The interactive CLI always persists sessions (`use_persistence = True` in
 code) and takes `interrupt_before_tool` from this file, so set

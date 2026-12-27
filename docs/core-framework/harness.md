@@ -107,6 +107,7 @@ YAML-driven one lives in `examples/harness_yaml/`.
 | `use_persistence` | `None` → `settings.json` (`false`) | Persist conversations to disk |
 | `interrupt_before_tool` | `None` → `settings.json` (`true`) | Require tool confirmation |
 | `max_turns` | `None` → `settings.json` (`10`) | Turn budget for the planner and every sub-agent (a sub-agent's own YAML `max_turns` wins for that sub-agent) |
+| `confirm_tools` | `None` → `settings.json` (`[]`) | Tools that must ask first although they normally run directly, such as `edit_file` |
 | `main_agent` | `None` → `settings.json` | Planner block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `sub_agent` | `None` → `settings.json` | Executor block: `AgentModelSpec(provider, model, thinking_effort)` |
 | `main_agent_provider` / `main_agent_model` | `None` → `settings.json` (`ollama` / `glm-5:cloud`) | Legacy flat shorthands for the planner block |
@@ -120,7 +121,7 @@ YAML-driven one lives in `examples/harness_yaml/`.
 ### Precedence rule
 
 The `None`-able attributes (`use_persistence`, `interrupt_before_tool`,
-`max_turns`, the
+`max_turns`, `confirm_tools`, the
 two agent blocks and their flat shorthands) are resolved at start-up and again
 on `_refresh_settings()`:
 
@@ -241,6 +242,7 @@ name: reviewer                      # defaults to the file stem
 use_persistence: false              # omitted keys fall back to settings.json
 interrupt_before_tool: true
 max_turns: 12                       # turn budget: harness YAML wins over settings.json
+confirm_tools: [edit_file, write_file]  # optional: ask before files change
 use_default_executor: true          # false = only your own sub-agents
 executor_names: [executor]          # optional (currently not used)
 memory_dir: ~/.kader/memory         # optional, ~ expanded

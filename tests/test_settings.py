@@ -220,6 +220,7 @@ class TestLoadSaveSettings:
             "use_persistence",
             "interrupt_before_tool",
             "max_turns",
+            "confirm_tools",
         }
         assert set(data.keys()) == expected_keys
         assert data["max_turns"] == 10

@@ -71,6 +71,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         subagent_tools: Optional[list[BaseTool]] = None,
         use_default_executor: bool = True,
         max_turns: Optional[int] = None,
+        confirm_tools: Optional[list[str]] = None,
     ) -> None:
         """
         Initialize the Planner-Executor workflow.
@@ -112,6 +113,8 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                            (which wins) or settings.json. ``None`` keeps the
                            agent default. A sub-agent's own YAML ``max_turns``
                            still overrides this value for that sub-agent only.
+            confirm_tools: Tools the planner and its sub-agents ask about
+                           although they normally run directly.
         """
         super().__init__(
             name=name,
@@ -138,6 +141,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         self.subagent_tools = subagent_tools or []
         self.use_default_executor = use_default_executor
         self.max_turns = max_turns
+        self.confirm_tools = list(confirm_tools or ())
 
         # Build the planner agent with tools
         self._planner = self._build_planner()
@@ -248,6 +252,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 # The built-in executor has no YAML of its own, so it always
                 # follows the workflow/harness budget.
                 max_turns=self.max_turns,
+                confirm_tools=self.confirm_tools,
             )
             registry.register(executor_tool)
 
@@ -278,6 +283,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 max_turns=(
                     config.max_turns if config.max_turns is not None else self.max_turns
                 ),
+                confirm_tools=self.confirm_tools,
             )
             try:
                 registry.register(agent_tool)
@@ -329,6 +335,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
             max_turns=(
                 self.max_turns if self.max_turns is not None else DEFAULT_MAX_TURNS
             ),
+            confirm_tools=self.confirm_tools,
         )
 
         if not self.session_id:

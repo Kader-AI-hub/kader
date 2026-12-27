@@ -57,6 +57,7 @@ ALLOWED_KEYS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
     "max_turns",
+    "confirm_tools",
     "use_default_executor",
     "main_agent",
     "sub_agent",
@@ -77,7 +78,7 @@ _AGENT_BLOCK_SUBKEYS = ("provider", "model", "thinking_effort")
 _PROVIDER_KEYS = ("main_agent_provider", "sub_agent_provider")
 _MODEL_KEYS = ("main_agent_model", "sub_agent_model")
 _STR_KEYS = ("name", "memory_dir")
-_LIST_KEYS = ("executor_names", "valid_agent_ids")
+_LIST_KEYS = ("executor_names", "valid_agent_ids", "confirm_tools")
 
 
 class HarnessConfigError(Exception):
@@ -108,6 +109,7 @@ class HarnessConfig:
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
     max_turns: int | None = None
+    confirm_tools: list[str] | None = None
     use_default_executor: bool | None = None
     main_agent: AgentModelSpec | None = None
     sub_agent: AgentModelSpec | None = None
@@ -551,6 +553,7 @@ class YamlHarness(BaseHarness):
             "use_persistence",
             "interrupt_before_tool",
             "max_turns",
+            "confirm_tools",
             "use_default_executor",
         ):
             value = getattr(config, attr)
@@ -635,6 +638,8 @@ async def run_yaml_harness(
         f"interrupt_before_tool={harness.interrupt_before_tool}"
     )
     print(f"[harness] max_turns={harness.max_turns}")
+    if harness.confirm_tools:
+        print(f"[harness] confirm_tools={', '.join(harness.confirm_tools)}")
     print(f"[harness] default_executor={harness.use_default_executor}")
 
     if query is not None:
