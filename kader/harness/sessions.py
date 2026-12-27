@@ -77,7 +77,7 @@ class SessionsMetadataManager:
                 continue
 
             try:
-                session_data = json.loads(session_file.read_text())
+                session_data = json.loads(session_file.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 continue
 
@@ -104,7 +104,7 @@ class SessionsMetadataManager:
         """
         try:
             self.memory_dir.mkdir(parents=True, exist_ok=True)
-            self.lock_file.write_text(json.dumps(metadata, indent=2))
+            self.lock_file.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         except OSError as e:
             logger.error(f"Failed to save sessions metadata: {e}")
 
@@ -119,7 +119,7 @@ class SessionsMetadataManager:
             return {}
 
         try:
-            data = json.loads(self.lock_file.read_text())
+            data = json.loads(self.lock_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return {}
 
