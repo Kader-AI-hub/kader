@@ -21,8 +21,7 @@ from kader.providers import OllamaProvider, Message
 
 provider = OllamaProvider(
     model="llama3.2",
-    base_url="http://localhost:11434",
-    timeout=120,
+    host="http://localhost:11434",
 )
 
 messages = [
@@ -46,20 +45,20 @@ response = await provider.ainvoke(messages)
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `model` | str | required | Model name |
-| `base_url` | str | "http://localhost:11434" | API endpoint |
-| `timeout` | int | 120 | Request timeout |
+| `host` | str | "http://localhost:11434" | Ollama server |
+| `api_key` | str | None | Key for Ollama Cloud |
+| `default_config` | ModelConfig | None | Defaults for every request |
 
 ## GoogleProvider
 
 Google Gemini models via the Google GenAI SDK.
 
 ```python
-from kader.providers import GoogleProvider, Message
+from kader.providers import GoogleProvider, Message, ModelConfig
 
 provider = GoogleProvider(
     model="gemini-2.0-flash",
-    temperature=0.7,
-    max_tokens=2048,
+    default_config=ModelConfig(temperature=0.7, max_tokens=2048),
 )
 
 response = provider.invoke([Message.user("Hello from Gemini!")])
@@ -71,20 +70,20 @@ Requires `GEMINI_API_KEY` in environment.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `model` | str | "gemini-2.0-flash" | Model name |
-| `temperature` | float | 0.7 | Sampling temperature |
-| `max_tokens` | int | 2048 | Maximum tokens |
+| `model` | str | required | Model name |
+| `api_key` | str | None | Used instead of `GEMINI_API_KEY` |
+| `default_config` | ModelConfig | None | Defaults for every request, such as `temperature` and `max_tokens` |
 
 ## AnthropicProvider
 
 Anthropic Claude models via the Anthropic SDK.
 
 ```python
-from kader.providers import AnthropicProvider, Message
+from kader.providers import AnthropicProvider, Message, ModelConfig
 
 provider = AnthropicProvider(
     model="claude-3-5-sonnet-20241022",
-    temperature=0.7,
+    default_config=ModelConfig(temperature=0.7),
 )
 
 response = provider.invoke([Message.user("Hello from Claude!")])
@@ -97,11 +96,11 @@ Requires `ANTHROPIC_API_KEY` in environment.
 Mistral AI models for cloud inference.
 
 ```python
-from kader.providers import MistralProvider, Message
+from kader.providers import MistralProvider, Message, ModelConfig
 
 provider = MistralProvider(
     model="mistral-large-latest",
-    temperature=0.7,
+    default_config=ModelConfig(temperature=0.7),
 )
 
 response = provider.invoke([Message.user("Hello from Mistral!")])
@@ -119,36 +118,36 @@ from kader.providers import OpenAICompatibleProvider, Message, OpenAIProviderCon
 # Standard OpenAI
 openai_provider = OpenAICompatibleProvider(
     model="gpt-4o",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-openai-key",
-    )
+    ),
 )
 
 # Groq (fast inference)
 groq_provider = OpenAICompatibleProvider(
     model="llama-3.3-70b-versatile",
-    base_url="https://api.groq.com/openai/v1",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-groq-key",
-    )
+        base_url="https://api.groq.com/openai/v1",
+    ),
 )
 
 # OpenRouter (200+ models)
 openrouter_provider = OpenAICompatibleProvider(
     model="anthropic/claude-3.5-sonnet",
-    base_url="https://openrouter.ai/api/v1",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-openrouter-key",
-    )
+        base_url="https://openrouter.ai/api/v1",
+    ),
 )
 
 # Moonshot AI (Kimi)
 moonshot_provider = OpenAICompatibleProvider(
     model="kimi-k2.5",
-    base_url="https://api.moonshot.cn/v1",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-moonshot-key",
-    )
+        base_url="https://api.moonshot.cn/v1",
+    ),
 )
 ```
 
@@ -157,8 +156,8 @@ moonshot_provider = OpenAICompatibleProvider(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `model` | str | required | Model name |
-| `base_url` | str | "https://api.openai.com/v1" | API endpoint |
-| `config` | OpenAIProviderConfig | required | API configuration |
+| `provider_config` | OpenAIProviderConfig | None | API key, `base_url`, `timeout` and `max_retries` |
+| `default_config` | ModelConfig | None | Defaults for every request |
 
 ## Message Helper
 

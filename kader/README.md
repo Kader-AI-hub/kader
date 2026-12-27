@@ -356,12 +356,11 @@ response = await provider.ainvoke(messages)
 Google Gemini models via the Google GenAI SDK.
 
 ```python
-from kader.providers import GoogleProvider, Message
+from kader.providers import GoogleProvider, Message, ModelConfig
 
 provider = GoogleProvider(
     model="gemini-2.0-flash",
-    temperature=0.7,
-    max_tokens=2048,
+    default_config=ModelConfig(temperature=0.7, max_tokens=2048),
 )
 
 # Requires GEMINI_API_KEY in environment
@@ -373,11 +372,11 @@ response = provider.invoke([Message.user("Hello from Gemini!")])
 Anthropic Claude models via the Anthropic SDK.
 
 ```python
-from kader.providers import AnthropicProvider, Message
+from kader.providers import AnthropicProvider, Message, ModelConfig
 
 provider = AnthropicProvider(
     model="claude-3-5-sonnet-20241022",
-    temperature=0.7,
+    default_config=ModelConfig(temperature=0.7),
 )
 
 # Requires ANTHROPIC_API_KEY
@@ -394,11 +393,11 @@ export GEMINI_API_KEY="your-key"
 Mistral AI models for cloud inference.
 
 ```python
-from kader.providers import MistralProvider, Message
+from kader.providers import MistralProvider, Message, ModelConfig
 
 provider = MistralProvider(
     model="mistral-large-latest",
-    temperature=0.7,
+    default_config=ModelConfig(temperature=0.7),
 )
 
 # Requires MISTRAL_API_KEY
@@ -410,32 +409,32 @@ response = provider.invoke([Message.user("Hello from Mistral!")])
 Connect to OpenAI, Groq, OpenRouter, Moonshot AI, and other OpenAI-compatible APIs.
 
 ```python
- import OpenAICompatiblefrom kader.providersProvider, Message, OpenAIProviderConfig
+from kader.providers import OpenAICompatibleProvider, Message, OpenAIProviderConfig
 
 # Standard OpenAI
 openai_provider = OpenAICompatibleProvider(
     model="gpt-4o",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-openai-key",
-    )
+    ),
 )
 
 # Groq (fast inference)
 groq_provider = OpenAICompatibleProvider(
     model="llama-3.3-70b-versatile",
-    base_url="https://api.groq.com/openai/v1",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-groq-key",
-    )
+        base_url="https://api.groq.com/openai/v1",
+    ),
 )
 
 # OpenRouter (200+ models)
 openrouter_provider = OpenAICompatibleProvider(
     model="anthropic/claude-3.5-sonnet",
-    base_url="https://openrouter.ai/api/v1",
-    config=OpenAIProviderConfig(
+    provider_config=OpenAIProviderConfig(
         api_key="your-openrouter-key",
-    )
+        base_url="https://openrouter.ai/api/v1",
+    ),
 )
 ```
 
@@ -566,18 +565,22 @@ from kader.agent import BaseAgent
 from kader.providers import OllamaProvider
 
 # Create an agent tool
-agent_tool = AgentTool()
+agent_tool = AgentTool(
+    name="researcher",
+    provider=OllamaProvider(model="llama3.2"),
+)
 
 # Use it within another agent
 parent_agent = BaseAgent(
     name="ParentAgent",
+    system_prompt="Delegate research to the researcher tool.",
     tools=[agent_tool],
     provider=OllamaProvider(model="llama3.2"),
 )
 
 # The parent can delegate tasks to sub-agents
 response = parent_agent.invoke(
-    "Use the agent tool to research Python async patterns"
+    "Use the researcher tool to research Python async patterns"
 )
 ```
 
@@ -604,6 +607,7 @@ skills_tool = SkillsTool(
 # Use it within an agent
 agent = BaseAgent(
     name="SkillfulAgent",
+    system_prompt="Load a skill when it fits the task.",
     tools=[skills_tool],
     provider=OllamaProvider(model="llama3.2"),
 )
@@ -876,10 +880,16 @@ Compress tool outputs to save token space:
 
 ```python
 from kader.memory import ToolOutputCompressor
+from kader.memory.compression import CompressionConfig, CompressionStrategy
 
+# Without arguments it uses rules made for each built-in tool
 compressor = ToolOutputCompressor(
-    max_length=1000,  # Max characters per output
-    summary_type="truncate",  # or "first_last"
+    custom_rules={
+        "read_file": CompressionConfig(
+            max_chars=1000,
+            strategy=CompressionStrategy.TRUNCATE_END,
+        ),
+    },
 )
 
 compressed = compressor.compress(

@@ -92,13 +92,13 @@ session_mgr.save_conversation(
 Auto-saves sub-agent history:
 
 ```python
-from kader.memory import PersistentSlidingWindowConversationManager
-from kader.providers import Message
+from pathlib import Path
+
+from kader.tools.agent import PersistentSlidingWindowConversationManager
 
 conv_mgr = PersistentSlidingWindowConversationManager(
-    session_id="my-session",
+    file_path=Path.home() / ".kader/memory/sessions/my-session/conversation.json",
     window_size=20,
-    persistence_dir=Path("~/.kader/memory/sessions")
 )
 ```
 
@@ -108,10 +108,16 @@ Compress tool outputs to save token space:
 
 ```python
 from kader.memory import ToolOutputCompressor
+from kader.memory.compression import CompressionConfig, CompressionStrategy
 
+# Without arguments it uses rules made for each built-in tool
 compressor = ToolOutputCompressor(
-    max_length=1000,
-    summary_type="truncate",  # or "first_last"
+    custom_rules={
+        "read_file": CompressionConfig(
+            max_chars=1000,
+            strategy=CompressionStrategy.TRUNCATE_END,
+        ),
+    },
 )
 
 compressed = compressor.compress(
@@ -120,30 +126,28 @@ compressed = compressor.compress(
 )
 ```
 
-### Compression Types
+### Compression Strategies
 
-| Type | Description |
+| `CompressionStrategy` | Description |
 |------|-------------|
-| `truncate` | Keep first N characters |
-| `first_last` | Keep first and last N characters |
+| `TRUNCATE_END` | Keep the start |
+| `TRUNCATE_MIDDLE` | Keep the start and the end |
 
 ## Context Aggregation
 
 Aggregate sub-agent contexts for the main session:
 
 ```python
+from kader.providers import OllamaProvider
 from kader.utils.context_aggregator import ContextAggregator
 
-aggregator = ContextAggregator()
-
-# Add sub-agent context
-aggregator.add_context(
-    agent_id="research-agent",
-    context="Research findings about..."
+aggregator = ContextAggregator(
+    session_id="my-session",
+    provider=OllamaProvider(model="llama3.2"),
 )
 
-# Get aggregated context
-summary = aggregator.get_summary()
+# Merge a sub-agent's checkpoint into the one of the session
+path = aggregator.aggregate("/path/to/checkpoint.md", subagent_name="research-agent")
 ```
 
 ## Checkpoint Generation
@@ -151,19 +155,13 @@ summary = aggregator.get_summary()
 Generate markdown summaries of agent actions:
 
 ```python
+from kader.providers import OllamaProvider
 from kader.utils.checkpointer import Checkpointer
 
-checkpointer = Checkpointer()
+checkpointer = Checkpointer(provider=OllamaProvider(model="llama3.2"))
 
-# Record agent action
-checkpointer.record_action(
-    agent_name="PlannerAgent",
-    action="Created todo list",
-    details=["Step 1: Setup", "Step 2: Implement"]
-)
-
-# Generate checkpoint
-checkpoint = checkpointer.generate_checkpoint()
+# Summarize a saved conversation; returns the path of the Markdown file
+path = checkpointer.generate_checkpoint("my-session/conversation.json")
 ```
 
 ## Memory Types Summary
