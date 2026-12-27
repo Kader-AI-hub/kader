@@ -54,9 +54,8 @@ class ReActAgent(BaseAgent):
         elif isinstance(tools, ToolRegistry):
             _tools_list = tools.tools
 
-            tool_names = ", ".join([t.name for t in _tools_list])
-
         if system_prompt is None:
+            tool_names = ", ".join(t.name for t in _tools_list)
             system_prompt = ReActAgentPrompt(
                 tools=_tools_list,
                 tool_names=tool_names,
