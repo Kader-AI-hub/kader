@@ -137,12 +137,18 @@ def test_closest_kader_dir_ignores_non_directories(tmp_path: Path) -> None:
 
 def test_closest_kader_dir_none_when_absent(tmp_path: Path) -> None:
     anchor = _tree(tmp_path, "deep", "er")
+    # On Windows tmp_path sits under the user profile, so bound the walk to
+    # the controlled subtree rather than relying on uncontrolled ancestors.
+    assert find_closest_kader_dir(anchor, stop_at=tmp_path) is None
 
-    # tmp_path itself may sit under a directory with .kader, so only check
-    # that the search returns *a* directory that exists (or None).
-    found = find_closest_kader_dir(anchor)
-    if found is not None:
-        assert found.is_dir()
+
+def test_find_closest_kader_dir_stop_at_is_inclusive(tmp_path: Path) -> None:
+    outer = _tree(tmp_path, "outer", ".kader")
+    boundary = _tree(tmp_path, "outer", "project")
+    inner = _tree(boundary, "src")
+
+    assert find_closest_kader_dir(inner, stop_at=boundary) is None
+    assert find_closest_kader_dir(inner, stop_at=tmp_path / "outer") == outer
 
 
 def test_resolve_without_walk_up_uses_exact_dir(tmp_path: Path) -> None:
@@ -156,8 +162,12 @@ def test_resolve_without_walk_up_uses_exact_dir(tmp_path: Path) -> None:
 def test_resolve_walk_up_falls_back_when_none_found(tmp_path: Path) -> None:
     project = _tree(tmp_path, "project")
 
-    # No .kader anywhere above (inside the temp tree) → exact dir is returned
-    assert resolve_project_kader_dir(project, walk_up=True) == project / ".kader"
+    # No .kader inside the controlled temp tree → exact dir is returned even
+    # when an uncontrolled ancestor (e.g. Windows' user profile) has .kader.
+    assert (
+        resolve_project_kader_dir(project, walk_up=True, stop_at=tmp_path)
+        == project / ".kader"
+    )
 
 
 # ── BaseHarness defaults (Kader CLI must stay unchanged) ──────────────
