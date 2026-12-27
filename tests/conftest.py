@@ -19,6 +19,25 @@ from unittest.mock import patch
 import pytest
 from loguru import logger
 
+# Patch Path.home() at conftest import time, before any test module imports
+# `kader`: importing `kader` runs initialize_kader_config() at module import
+# time (kader/config.py), which creates ~/.kader. Mocking only inside the
+# per-test fixture below is too late — collection imports happen first.
+_session_home = Path(tempfile.mkdtemp(prefix="kader-session-home-"))
+_session_home_patcher = patch("pathlib.Path.home", return_value=_session_home)
+_session_home_patcher.start()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session, exitstatus):
+    """Restore Path.home and clean up the session-level home directory."""
+    _session_home_patcher.stop()
+    try:
+        logger.remove()
+    except Exception:
+        pass
+    shutil.rmtree(_session_home, ignore_errors=True)
+
 
 @pytest.fixture(autouse=True)
 def mock_kader_home():
