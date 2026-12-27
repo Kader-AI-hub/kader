@@ -544,6 +544,8 @@ class FilesystemBackend(BackendProtocol):
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 check=False,
             )
@@ -602,7 +604,11 @@ class FilesystemBackend(BackendProtocol):
             except OSError:
                 continue
             try:
-                content = fp.read_text()
+                try:
+                    content = fp.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    # Not UTF-8: an older file in the encoding of the system
+                    content = fp.read_text()
             except (UnicodeDecodeError, PermissionError, OSError):
                 continue
             for line_num, line in enumerate(content.splitlines(), 1):
