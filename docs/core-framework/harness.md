@@ -307,6 +307,9 @@ the workflow:
 - project-level tools from `<project>/.kader/custom/tools`, user-level from
   `~/.kader/custom/tools` — targeting via `agent.json`
   (`planner` | `executor` | `both` | `subagent`);
+- a tool's `requirements.txt` is installed only if the UI's `can_ask()` is true
+  and the user says yes, or if `auto_install_tool_deps` is on in settings.json
+  (see [Tools That Need Extra Packages](../cli/index.md#tools-that-need-extra-packages));
 - sub-agents from `<project>/.kader/subagents` and `~/.kader/subagents`;
 - a sub-agent's `tools:` list is a **strict allowlist**, and its `skills:`
   list decides which skills it may load.
@@ -320,6 +323,7 @@ See [Subagents](subagents.md) and [Tools](tools.md) for the details.
 | `examples/harness_headless.py` | Headless harness: `HarnessUI` with plain `print`, auto-approved tools, pinned models |
 | `examples/harness_yaml/` | A harness described entirely in YAML: three sub-agents, two custom tools, one skill |
 | `kader run --yaml examples/harness_yaml/reviewer.yaml` | Running that harness from any directory |
+| `examples/harness_tool_deps/` | A sub-agent whose custom tool needs `pandas`, installed from the tool's `requirements.txt` |
 
 ## The terminal harness
 

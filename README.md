@@ -169,6 +169,7 @@ User preferences are stored in `~/.kader/settings.json`, created automatically o
 | `subagents`           | List of user-level subagents to enable       | `[]`          |
 | `use_persistence`     | Persist conversations to disk                | `false`       |
 | `interrupt_before_tool` | Pause for confirmation before running tools | `true`        |
+| `auto_install_tool_deps` | Install the packages custom tools declare without asking | `false` |
 
 `thinking-effort` inside a block is optional (`none` · `minimal` · `low` ·
 `medium` · `high` · `xhigh` · `max`) and sets how hard that agent reasons;
@@ -307,6 +308,7 @@ See [`kader/harness/README.md`](kader/harness/README.md) for the full layout, th
 | `kader run --yaml FILE [QUERY]` | Run a harness described by a YAML file (plain output, no fancy UI) |
 | `kader update` | Check for and install updates |
 | `kader connect` | Connect a provider or service by setting its API key |
+| `kader doctor` | Check custom tools and the packages they need |
 | `kader --version` / `-v` | Show the installed version |
 
 ### Interactive CLI Commands
@@ -624,6 +626,8 @@ Kader supports custom tools that can be added at user-level or project-level. Cu
 
 - **Project-level**: `./.kader/custom/tools/` (always enabled)
 - **User-level**: `~/.kader/custom/tools/` (requires configuration in settings.json)
+
+If a tool needs extra Python packages, list them in a `requirements.txt` in the tool's directory. Kader asks before installing them. See the [CLI docs](docs/cli/index.md#tools-that-need-extra-packages).
 
 #### Creating a Custom Tool
 

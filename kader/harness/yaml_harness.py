@@ -346,12 +346,15 @@ def _parse_agent_block(
 
 # ── Plain-text UI ─────────────────────────────────────────────────────
 
-_MARKUP = re.compile(r"\[/?[a-zA-Z0-9_.#\s]+\]")
+_MARKUP = re.compile(r"(?<!\\)\[/?[a-zA-Z0-9_.#\s]+\]")
 
 
 def _plain(text: str) -> str:
-    """Strip Rich-style markup so output stays readable on plain stdout."""
-    return _MARKUP.sub("", str(text))
+    """Strip Rich-style markup so output stays readable on plain stdout.
+
+    Escaped brackets (``pandas\\[excel]``) are text, not markup: they are kept.
+    """
+    return _MARKUP.sub("", str(text)).replace("\\[", "[")
 
 
 class PlainUI:

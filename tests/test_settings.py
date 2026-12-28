@@ -221,10 +221,12 @@ class TestLoadSaveSettings:
             "interrupt_before_tool",
             "max_turns",
             "max_tool_calls",
+            "auto_install_tool_deps",
         }
         assert set(data.keys()) == expected_keys
         assert data["max_turns"] == 10
         assert data["max_tool_calls"] == 50
+        assert data["auto_install_tool_deps"] is False
 
 
 # ── AgentModelSpec (the per-agent block) ─────────────────────────────
