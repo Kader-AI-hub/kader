@@ -11,7 +11,7 @@ from typing import Callable, Optional, Tuple
 from loguru import logger
 
 from kader.agent.agents import PlanningAgent
-from kader.agent.base import DEFAULT_MAX_TURNS
+from kader.agent.base import DEFAULT_MAX_TOOL_CALLS, DEFAULT_MAX_TURNS
 from kader.callbacks import BaseCallback
 from kader.memory import (
     HierarchicalConversationManager,
@@ -71,6 +71,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         subagent_tools: Optional[list[BaseTool]] = None,
         use_default_executor: bool = True,
         max_turns: Optional[int] = None,
+        max_tool_calls: Optional[int] = None,
     ) -> None:
         """
         Initialize the Planner-Executor workflow.
@@ -112,6 +113,9 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                            (which wins) or settings.json. ``None`` keeps the
                            agent default. A sub-agent's own YAML ``max_turns``
                            still overrides this value for that sub-agent only.
+            max_tool_calls: Tool calls the planner and each sub-agent may
+                           execute in one run. Resolved and overridden like
+                           ``max_turns``.
         """
         super().__init__(
             name=name,
@@ -138,6 +142,7 @@ class PlannerExecutorWorkflow(BaseWorkflow):
         self.subagent_tools = subagent_tools or []
         self.use_default_executor = use_default_executor
         self.max_turns = max_turns
+        self.max_tool_calls = max_tool_calls
 
         # Build the planner agent with tools
         self._planner = self._build_planner()
@@ -246,8 +251,9 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 callbacks=self.callbacks,
                 custom_tools=self.executor_tools,
                 # The built-in executor has no YAML of its own, so it always
-                # follows the workflow/harness budget.
+                # follows the workflow/harness budgets.
                 max_turns=self.max_turns,
+                max_tool_calls=self.max_tool_calls,
             )
             registry.register(executor_tool)
 
@@ -277,6 +283,11 @@ class PlannerExecutorWorkflow(BaseWorkflow):
                 # otherwise it inherits the workflow/harness budget.
                 max_turns=(
                     config.max_turns if config.max_turns is not None else self.max_turns
+                ),
+                max_tool_calls=(
+                    config.max_tool_calls
+                    if config.max_tool_calls is not None
+                    else self.max_tool_calls
                 ),
             )
             try:
@@ -328,6 +339,11 @@ class PlannerExecutorWorkflow(BaseWorkflow):
             callbacks=self.callbacks,
             max_turns=(
                 self.max_turns if self.max_turns is not None else DEFAULT_MAX_TURNS
+            ),
+            max_tool_calls=(
+                self.max_tool_calls
+                if self.max_tool_calls is not None
+                else DEFAULT_MAX_TOOL_CALLS
             ),
         )
 

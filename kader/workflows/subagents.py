@@ -31,6 +31,8 @@ class SubagentConfig:
                separately from tools: absent/empty means no skills at all.
         max_turns: Turn budget for this subagent's tool loop. ``None`` means
                it inherits the workflow/harness budget.
+        max_tool_calls: Tool calls one run of this subagent may execute.
+               ``None`` means it inherits the workflow/harness budget.
     """
 
     name: str
@@ -39,6 +41,7 @@ class SubagentConfig:
     tools: list[str] = field(default_factory=list)
     skills: list[str] | None = None
     max_turns: int | None = None
+    max_tool_calls: int | None = None
 
 
 class SubagentLoader:
@@ -141,17 +144,18 @@ class SubagentLoader:
             )
             skills = None
 
-        max_turns = data.get("max_turns")
-        if max_turns is not None and (
-            not isinstance(max_turns, int)
-            or isinstance(max_turns, bool)
-            or max_turns < 1
-        ):
-            logger.warning(
-                f"Subagent '{name}': 'max_turns' must be a positive integer, "
-                "ignoring it (the workflow turn budget applies instead)"
-            )
-            max_turns = None
+        budgets: dict[str, int | None] = {}
+        for key in ("max_turns", "max_tool_calls"):
+            value = data.get(key)
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 1
+            ):
+                logger.warning(
+                    f"Subagent '{name}': '{key}' must be a positive integer, "
+                    "ignoring it (the workflow budget applies instead)"
+                )
+                value = None
+            budgets[key] = value
 
         return SubagentConfig(
             name=data.get("name", name),
@@ -159,7 +163,7 @@ class SubagentLoader:
             system_prompt=data.get("system_prompt", ""),
             tools=data.get("tools", []),
             skills=skills,
-            max_turns=max_turns,
+            **budgets,
         )
 
     def list_subagents(self) -> list[SubagentConfig]:

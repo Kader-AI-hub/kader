@@ -184,6 +184,7 @@ class AgentTool(BaseTool[str]):
         restrict_tools: bool = False,
         skill_names: Optional[list[str]] = None,
         max_turns: Optional[int] = None,
+        max_tool_calls: Optional[int] = None,
     ) -> None:
         """
         Initialize the AgentTool.
@@ -220,6 +221,8 @@ class AgentTool(BaseTool[str]):
                 ``custom_tools``.
             max_turns: Turn budget for the sub-agent's tool loop. ``None``
                 keeps the agent default (``DEFAULT_MAX_TURNS``).
+            max_tool_calls: Tool calls one sub-agent run may execute. ``None``
+                keeps the agent default (``DEFAULT_MAX_TOOL_CALLS``).
         """
         super().__init__(
             name=name,
@@ -256,6 +259,7 @@ class AgentTool(BaseTool[str]):
         self._restrict_tools = restrict_tools
         self._skill_names = list(skill_names) if skill_names is not None else None
         self._max_turns = max_turns
+        self._max_tool_calls = max_tool_calls
 
         # Compression Configuration
         self._enable_compression = enable_compression
@@ -402,7 +406,7 @@ class AgentTool(BaseTool[str]):
         # Imported here to avoid a circular import (kader.agent imports
         # kader.tools, which imports this module).
         from kader.agent.agents import ReActAgent
-        from kader.agent.base import DEFAULT_MAX_TURNS
+        from kader.agent.base import DEFAULT_MAX_TOOL_CALLS, DEFAULT_MAX_TURNS
 
         return ReActAgent(
             name=f"{self.name}_worker",
@@ -420,9 +424,14 @@ class AgentTool(BaseTool[str]):
             callbacks=self._callbacks,
             # None means "no override declared" — fall back to the agent
             # default so settings/harness/sub-agent YAML stay the only
-            # sources of a turn budget.
+            # sources of a budget.
             max_turns=(
                 self._max_turns if self._max_turns is not None else DEFAULT_MAX_TURNS
+            ),
+            max_tool_calls=(
+                self._max_tool_calls
+                if self._max_tool_calls is not None
+                else DEFAULT_MAX_TOOL_CALLS
             ),
         )
 
@@ -758,6 +767,7 @@ class AgentTool(BaseTool[str]):
         available_tools: Optional[list[BaseTool]] = None,
         skill_names: Optional[list[str]] = None,
         max_turns: Optional[int] = None,
+        max_tool_calls: Optional[int] = None,
     ) -> "AgentTool":
         """
         Create an AgentTool from a SubagentConfig.
@@ -789,6 +799,8 @@ class AgentTool(BaseTool[str]):
                 executor, ``/command`` agents) get every skill automatically.
             max_turns: Turn budget declared in the sub-agent's YAML. ``None``
                 means the sub-agent inherits the workflow/harness budget.
+            max_tool_calls: Tool-call budget declared in the sub-agent's YAML,
+                with the same rule.
 
         Returns:
             Configured AgentTool instance.
@@ -838,6 +850,7 @@ class AgentTool(BaseTool[str]):
             restrict_tools=bool(tool_names),
             skill_names=skill_names or [],
             max_turns=max_turns,
+            max_tool_calls=max_tool_calls,
         )
 
     def get_interruption_message(self, task: str, **kwargs: Any) -> str:

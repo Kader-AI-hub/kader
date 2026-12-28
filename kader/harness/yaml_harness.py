@@ -57,6 +57,7 @@ ALLOWED_KEYS: tuple[str, ...] = (
     "use_persistence",
     "interrupt_before_tool",
     "max_turns",
+    "max_tool_calls",
     "use_default_executor",
     "main_agent",
     "sub_agent",
@@ -68,8 +69,8 @@ ALLOWED_KEYS: tuple[str, ...] = (
 )
 
 _BOOL_KEYS = ("use_persistence", "interrupt_before_tool", "use_default_executor")
-#: Scalar keys holding a positive integer (the agent loop turn budget).
-_INT_KEYS = ("max_turns",)
+#: Scalar keys holding a positive integer (the agent loop budgets).
+_INT_KEYS = ("max_turns", "max_tool_calls")
 #: Per-agent block: provider + model + thinking effort in one mapping.
 _AGENT_BLOCK_KEYS = ("main_agent", "sub_agent")
 _AGENT_BLOCK_SUBKEYS = ("provider", "model", "thinking_effort")
@@ -96,9 +97,9 @@ class HarnessConfig:
     effort. The historical flat properties (``main_agent_provider`` and
     friends) are read-only views onto those blocks.
 
-    ``max_turns`` declared here wins over ``~/.kader/settings.json`` and
-    applies to the planner and to every sub-agent; a sub-agent's own YAML
-    ``max_turns`` then wins for that sub-agent only.
+    ``max_turns`` and ``max_tool_calls`` declared here win over
+    ``~/.kader/settings.json`` and apply to the planner and to every
+    sub-agent; a sub-agent's own YAML then wins for that sub-agent only.
     """
 
     name: str | None = None
@@ -108,6 +109,7 @@ class HarnessConfig:
     use_persistence: bool | None = None
     interrupt_before_tool: bool | None = None
     max_turns: int | None = None
+    max_tool_calls: int | None = None
     use_default_executor: bool | None = None
     main_agent: AgentModelSpec | None = None
     sub_agent: AgentModelSpec | None = None
@@ -551,6 +553,7 @@ class YamlHarness(BaseHarness):
             "use_persistence",
             "interrupt_before_tool",
             "max_turns",
+            "max_tool_calls",
             "use_default_executor",
         ):
             value = getattr(config, attr)
@@ -634,7 +637,10 @@ async def run_yaml_harness(
         f"[harness] persistence={harness.use_persistence} "
         f"interrupt_before_tool={harness.interrupt_before_tool}"
     )
-    print(f"[harness] max_turns={harness.max_turns}")
+    print(
+        f"[harness] max_turns={harness.max_turns} "
+        f"max_tool_calls={harness.max_tool_calls}"
+    )
     print(f"[harness] default_executor={harness.use_default_executor}")
 
     if query is not None:

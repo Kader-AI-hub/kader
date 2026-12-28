@@ -27,7 +27,7 @@ from typing import Any, ClassVar
 
 from loguru import logger
 
-from kader.agent.base import DEFAULT_MAX_TURNS
+from kader.agent.base import DEFAULT_MAX_TOOL_CALLS, DEFAULT_MAX_TURNS
 from kader.providers.base import REASONING_EFFORT_LADDER
 from kader.providers.llm_factory import LLMProviderFactory
 
@@ -53,6 +53,7 @@ _JSON_KEY_MAP: dict[str, str] = {
     "use_persistence": "use_persistence",
     "interrupt_before_tool": "interrupt_before_tool",
     "max_turns": "max_turns",
+    "max_tool_calls": "max_tool_calls",
 }
 
 _FIELD_KEY_MAP: dict[str, str] = {v: k for k, v in _JSON_KEY_MAP.items()}
@@ -219,6 +220,8 @@ class KaderSettings:
             and by every sub-agent that does not declare its own. Harness YAML
             declared on a harness overrides this value; a sub-agent's YAML
             ``max_turns`` overrides both for that sub-agent only.
+        max_tool_calls: Tool calls one agent run may execute. Overridden the
+            same way as ``max_turns``.
     """
 
     VALID_PROVIDERS: ClassVar[set[str]] = VALID_PROVIDERS
@@ -232,6 +235,7 @@ class KaderSettings:
     use_persistence: bool
     interrupt_before_tool: bool
     max_turns: int
+    max_tool_calls: int
 
     def __init__(
         self,
@@ -250,6 +254,7 @@ class KaderSettings:
         use_persistence: bool = False,
         interrupt_before_tool: bool = True,
         max_turns: int = DEFAULT_MAX_TURNS,
+        max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
     ) -> None:
         """Build settings from nested blocks and/or legacy flat values.
 
@@ -267,10 +272,11 @@ class KaderSettings:
             use_persistence: Persist conversations to disk by default.
             interrupt_before_tool: Pause for tool confirmation by default.
             max_turns: Turn budget for the agent tool loop (default: 10).
+            max_tool_calls: Tool calls one agent run may execute (default: 50).
 
         Raises:
-            ValueError: If a provider, thinking effort or ``max_turns`` is
-                not recognised.
+            ValueError: If a provider, thinking effort or budget is not
+                recognised.
         """
         default_main = AgentModelSpec(
             provider=_DEFAULT_PROVIDER, model=_DEFAULT_MAIN_MODEL
@@ -298,13 +304,14 @@ class KaderSettings:
         self.subagents = list(subagents) if subagents is not None else []
         self.use_persistence = use_persistence
         self.interrupt_before_tool = interrupt_before_tool
-        if (
-            not isinstance(max_turns, int)
-            or isinstance(max_turns, bool)
-            or max_turns < 1
+        for name, value in (
+            ("max_turns", max_turns),
+            ("max_tool_calls", max_tool_calls),
         ):
-            raise ValueError(f"max_turns must be a positive integer, got {max_turns!r}")
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
         self.max_turns = max_turns
+        self.max_tool_calls = max_tool_calls
 
     # ── Legacy flat accessors (view onto the nested blocks) ──────────
 
@@ -377,7 +384,7 @@ class KaderSettings:
             "use_persistence",
             "interrupt_before_tool",
         }
-        int_fields = {"max_turns"}
+        int_fields = {"max_turns", "max_tool_calls"}
         defaults = cls()
         kwargs: dict[str, Any] = {}
 
@@ -390,7 +397,7 @@ class KaderSettings:
                 )
             elif field_name in int_fields:
                 kwargs[field_name] = _coerce_int(
-                    data[json_key], getattr(defaults, field_name)
+                    json_key, data[json_key], getattr(defaults, field_name)
                 )
             elif field_name in ("callbacks", "tools", "subagents"):
                 value = data[json_key]
@@ -448,13 +455,13 @@ def _coerce_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
-def _coerce_int(value: Any, default: int) -> int:
+def _coerce_int(key: str, value: Any, default: int) -> int:
     """Coerce a settings JSON value to a positive int.
 
     Accepts ints, whole floats and digit strings. Anything else — booleans,
     non-whole numbers, other types or a value below 1 — keeps *default* and
-    logs a warning, so a malformed value never silently removes the turn
-    limit.
+    logs a warning naming *key*, so a malformed value never silently removes
+    a limit.
     """
     candidate: int | None = None
     if isinstance(value, bool):
@@ -467,7 +474,7 @@ def _coerce_int(value: Any, default: int) -> int:
         candidate = int(value)
 
     if candidate is None or candidate < 1:
-        logger.warning(f"Ignoring invalid max_turns value {value!r}; keeping {default}")
+        logger.warning(f"Ignoring invalid {key} value {value!r}; keeping {default}")
         return default
     return candidate
 
