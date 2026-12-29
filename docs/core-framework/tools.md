@@ -13,6 +13,7 @@ from kader.tools import (
     GlobTool,
     GrepTool,
     CommandExecutorTool,
+    CheckTaskTool,
     WebSearchTool,
     WebFetchTool,
     AgentTool,
@@ -87,6 +88,72 @@ cmd_tool = CommandExecutorTool()
 result = cmd_tool.execute(command="ls -la")
 result = cmd_tool.execute(command="python -c 'print(1 + 1)'")
 ```
+
+#### Background execution (`run_in_background`)
+
+For long-running commands (dev servers, builds, test suites), pass
+`run_in_background=True` to start the command detached and return **immediately**
+without blocking the turn:
+
+```python
+cmd_tool = CommandExecutorTool()
+
+out = cmd_tool.execute(
+    command="uvicorn app:app --port 8000",
+    run_in_background=True,
+)
+# Returns: task_id, pid, log file path, and max lifetime.
+```
+
+- **Process group**: spawned with `start_new_session=True` in its own session and
+  process group, so it survives the turn and can be killed as a whole group.
+  `interactive` / PTY is bypassed entirely — stdout and stderr are appended to
+  `~/.kader/memory/sessions/<session_id>/tasks/<task_id>.log` (or `.../standalone/tasks/`
+  when no session ID is set).
+- **Platform support**: Linux and macOS. On Windows, `run_in_background=True`
+  returns a clear error (`not supported on Windows yet`).
+- **Max lifetime (reaper)**: background tasks do not use the foreground 60s
+  timeout. A background reaper terminates the process group after **3600s by
+  default**; pass `timeout` explicitly (e.g. `timeout=120`) to override the
+  max lifetime for that task.
+- **Stopping a task early**: there is no separate kill tool. Use the returned
+  PID/pgid with `execute_command`:
+
+  ```
+  kill -- -<pid>       # graceful (SIGTERM)
+  kill -9 -- -<pid>    # force (SIGKILL)
+  ```
+
+- **Log files**: log files are not rotated in v1. Poll them with `check_task`
+  rather than reading the whole file.
+
+### CheckTaskTool
+
+`CheckTaskTool` (`check_task`) polls a background task started with
+`execute_command(run_in_background=True)`. It runs without tool confirmation
+(`direct_execution=True`) and returns the status (`running`, or `exited` with
+its exit code), plus a bounded tail of the log (default last 50 lines, capped
+at 32 KiB read from the end of the file).
+
+```python
+from kader.tools import CheckTaskTool
+
+check_tool = CheckTaskTool()
+result = check_tool.execute(task_id="a1b2c3d4e5f6")
+result = check_tool.execute(task_id="a1b2c3d4e5f6", tail_lines=100)
+```
+
+- Only live tasks tracked in the current process are known; an unknown ID
+  returns an `Error: Unknown background task ...` message.
+- Exit codes `143` (SIGTERM) and `137` (SIGKILL) indicate the task was
+  terminated, for example by `kill -- -<pid>`.
+- Task IDs are scoped by session ID (`set_session_id`), with a `standalone`
+  bucket fallback so main agents and their sub-agents can inspect each other's
+  unscoped tasks.
+- `check_task` is automatically included in `get_default_registry()` and given
+  to the unrestricted `executor` sub-agent. Sub-agents (and `BaseAgent.from_yaml`
+  agents) whose tool allowlist includes `execute_command` automatically receive
+  `check_task` as a companion tool.
 
 ## Web Tools
 

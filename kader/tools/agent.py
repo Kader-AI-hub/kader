@@ -781,7 +781,9 @@ class AgentTool(BaseTool[str]):
             name: Name of the subagent (used as tool name and agent identifier).
             objective: Description of what the subagent does (used as tool description).
             system_prompt: Custom system prompt for the subagent.
-            tool_names: List of tool name strings to resolve.
+            tool_names: List of tool name strings to resolve. When non-empty
+                this is a strict allowlist, except that ``execute_command``
+                also pulls in ``check_task`` for polling background tasks.
             provider: LLM provider for the subagent.
             model_name: Model name for the subagent.
             interrupt_before_tool: Whether to pause before tool execution.
@@ -811,7 +813,16 @@ class AgentTool(BaseTool[str]):
         if tool_names:
             registry = get_cached_default_registry()
             extras = {t.name: t for t in (available_tools or [])}
-            for t_name in tool_names:
+            # execute_command can spawn background tasks, so agents given
+            # command execution also need its companion status-polling tool.
+            resolved_names = list(tool_names)
+            if (
+                "execute_command" in resolved_names
+                and "check_task" not in resolved_names
+            ):
+                resolved_names.append("check_task")
+
+            for t_name in resolved_names:
                 tool = registry.get(t_name) or extras.get(t_name)
                 if tool is None:
                     logger.warning(

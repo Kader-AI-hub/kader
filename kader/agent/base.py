@@ -1763,7 +1763,13 @@ class BaseAgent:
                 pass
 
         if tool_names and registry:
-            for t_name in tool_names:
+            resolved_names = list(tool_names)
+            if (
+                "execute_command" in resolved_names
+                and "check_task" not in resolved_names
+            ):
+                resolved_names.append("check_task")
+            for t_name in resolved_names:
                 t = registry.get(t_name)
                 if t:
                     tools.append(t)
