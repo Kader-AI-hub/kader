@@ -150,10 +150,15 @@ result = check_tool.execute(task_id="a1b2c3d4e5f6", tail_lines=100)
 - Task IDs are scoped by session ID (`set_session_id`), with a `standalone`
   bucket fallback so main agents and their sub-agents can inspect each other's
   unscoped tasks.
-- `check_task` is automatically included in `get_default_registry()` and given
-  to the unrestricted `executor` sub-agent. Sub-agents (and `BaseAgent.from_yaml`
-  agents) whose tool allowlist includes `execute_command` automatically receive
-  `check_task` as a companion tool.
+- **Inheritance with `execute_command`**: background-task tools are part of the
+  `execute_command` capability. Any agent whose tool registry ends up with
+  `execute_command` automatically gets `check_task` (and future companions such
+  as `list_tasks`) by default — whether granted by tool name (default registry,
+  sub-agent `tools:` allowlists, `BaseAgent.from_yaml`) or by instance
+  (`BaseAgent(tools=[CommandExecutorTool()])` or a custom `ToolRegistry`
+  containing `CommandExecutorTool()`). This inheritance is by design and has no
+  opt-out in v1; the companion mapping lives in
+  `kader.tools.background_tasks.BACKGROUND_COMPANION_TOOLS`.
 
 ## Web Tools
 

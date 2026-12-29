@@ -361,6 +361,65 @@ class TestAgentAndSubagentToolGranting:
         assert "execute_command" in agent.tools_map
         assert "check_task" in agent.tools_map
 
+    def test_companion_map_and_name_helper(self):
+        assert bt.BACKGROUND_COMPANION_TOOLS["execute_command"] == ["check_task"]
+        assert bt.companion_tool_names(["grep"]) == ["grep"]
+        assert bt.companion_tool_names(["execute_command", "read_file"]) == [
+            "execute_command",
+            "read_file",
+            "check_task",
+        ]
+        assert bt.companion_tool_names(["check_task", "execute_command"]) == [
+            "check_task",
+            "execute_command",
+        ]
+
+    def test_base_agent_with_tool_list_inherits_check_task(self):
+        from kader.agent.base import BaseAgent
+
+        agent = BaseAgent(
+            name="prog-agent",
+            system_prompt="",
+            tools=[CommandExecutorTool()],
+            provider=Mock(),
+        )
+        assert "execute_command" in agent.tools_map
+        assert "check_task" in agent.tools_map
+
+    def test_base_agent_with_registry_inherits_check_task_idempotently(self):
+        from kader.agent.base import BaseAgent
+        from kader.tools.base import ToolRegistry
+
+        registry = ToolRegistry()
+        registry.register(CommandExecutorTool())
+        registry.register(CheckTaskTool())
+
+        agent = BaseAgent(
+            name="reg-agent",
+            system_prompt="",
+            tools=registry,
+            provider=Mock(),
+        )
+        assert "check_task" in agent.tools_map
+        assert registry.names.count("check_task") == 1
+
+        # Calling again on the same registry must not raise or duplicate
+        bt.ensure_background_companions(registry)
+        assert registry.names.count("check_task") == 1
+
+    def test_base_agent_without_execute_command_gets_no_companions(self):
+        from kader.agent.base import BaseAgent
+        from kader.tools.filesys import GrepTool
+
+        agent = BaseAgent(
+            name="grep-agent",
+            system_prompt="",
+            tools=[GrepTool()],
+            provider=Mock(),
+        )
+        assert "grep" in agent.tools_map
+        assert "check_task" not in agent.tools_map
+
 
 @pytest.mark.skipif(
     platform.system() == "Windows", reason="POSIX-only integration test"

@@ -811,16 +811,12 @@ class AgentTool(BaseTool[str]):
         seen: set[str] = set()
 
         if tool_names:
+            from kader.tools.background_tasks import companion_tool_names
+
             registry = get_cached_default_registry()
             extras = {t.name: t for t in (available_tools or [])}
-            # execute_command can spawn background tasks, so agents given
-            # command execution also need its companion status-polling tool.
-            resolved_names = list(tool_names)
-            if (
-                "execute_command" in resolved_names
-                and "check_task" not in resolved_names
-            ):
-                resolved_names.append("check_task")
+            # execute_command inherits background companion tools (check_task).
+            resolved_names = companion_tool_names(list(tool_names))
 
             for t_name in resolved_names:
                 tool = registry.get(t_name) or extras.get(t_name)

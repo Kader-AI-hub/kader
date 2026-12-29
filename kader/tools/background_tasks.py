@@ -24,6 +24,12 @@ from .base import BaseTool, ParameterSchema, ToolCategory
 
 STANDALONE_SESSION_ID = "standalone"
 DEFAULT_BACKGROUND_LIFETIME = 3600
+
+# Background-task companion tools granted by default whenever an agent gets
+# ``execute_command`` (by name or instance). Phase 2 appends ``list_tasks``.
+BACKGROUND_COMPANION_TOOLS: dict[str, list[str]] = {
+    "execute_command": ["check_task"],
+}
 DEFAULT_TAIL_LINES = 50
 MAX_TAIL_LINES = 500
 MAX_LOG_TAIL_BYTES = 32768
@@ -270,3 +276,44 @@ class CheckTaskTool(BaseTool[str]):
     def get_interruption_message(self, **kwargs: Any) -> str:
         """Get interruption message for user confirmation."""
         return f"check background task {kwargs.get('task_id', '')}".strip()
+
+
+def _companion_factories() -> dict[str, Any]:
+    """Map companion tool names to their tool classes."""
+    return {"check_task": CheckTaskTool}
+
+
+def companion_tool_names(tool_names: list[str]) -> list[str]:
+    """Return ``tool_names`` with inherited companion tool names appended.
+
+    Preserves the input order and never duplicates an already-listed name.
+    """
+    resolved = list(tool_names)
+    seen = set(resolved)
+    for name in tool_names:
+        for companion in BACKGROUND_COMPANION_TOOLS.get(name, []):
+            if companion not in seen:
+                resolved.append(companion)
+                seen.add(companion)
+    return resolved
+
+
+def ensure_background_companions(registry: Any) -> None:
+    """Add any missing companion tools to a registry containing ``execute_command``.
+
+    Used by ``BaseAgent`` so programmatic grants (``tools=[CommandExecutorTool()]``
+    or a custom ``ToolRegistry``) inherit background tools just like allowlists.
+    """
+    for source, companions in BACKGROUND_COMPANION_TOOLS.items():
+        if registry.get(source) is None:
+            continue
+        for companion_name in companions:
+            if registry.get(companion_name) is not None:
+                continue
+            tool_cls = _companion_factories().get(companion_name)
+            if tool_cls is None:
+                continue
+            try:
+                registry.register(tool_cls())
+            except ValueError:
+                pass  # already registered
