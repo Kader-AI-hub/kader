@@ -818,6 +818,7 @@ class KaderApp(BaseHarness):
 
     def run(self) -> None:
         """Run the Kader CLI application."""
+        from kader.tools.background_tasks import reap_all_background_tasks
         from kader.tools.exec_commands import CommandExecutorTool
 
         enter_fullscreen()
@@ -828,7 +829,14 @@ class KaderApp(BaseHarness):
         finally:
             self.stop_spinner()
             CommandExecutorTool.clear_callbacks()
+            reaped = reap_all_background_tasks()
             exit_fullscreen()
+            # Printed after exit_fullscreen() so the screen clear cannot wipe it.
+            if reaped:
+                self.console.print(
+                    f"  [kader.muted]Stopped {len(reaped)} background task(s) "
+                    "on exit.[/kader.muted]"
+                )
 
     # ── Back-compat aliases (pre-harness private method names) ───────
 

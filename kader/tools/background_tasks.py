@@ -3,16 +3,19 @@ Background task execution support for command line operations.
 
 Provides the shared session-scoped task registry used by
 :class:`~kader.tools.exec_commands.CommandExecutorTool` (when
-``run_in_background=True``) and the companion ``check_task`` tool
-(:class:`CheckTaskTool`) for polling status and reading a bounded log tail.
+``run_in_background=True``), the companion ``check_task`` and ``list_tasks``
+tools (:class:`CheckTaskTool`, :class:`ListTasksTool`) for polling status and
+listing tasks, and process-exit reaping helpers.
 """
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -26,9 +29,9 @@ STANDALONE_SESSION_ID = "standalone"
 DEFAULT_BACKGROUND_LIFETIME = 3600
 
 # Background-task companion tools granted by default whenever an agent gets
-# ``execute_command`` (by name or instance). Phase 2 appends ``list_tasks``.
+# ``execute_command`` (by name or instance).
 BACKGROUND_COMPANION_TOOLS: dict[str, list[str]] = {
-    "execute_command": ["check_task"],
+    "execute_command": ["check_task", "list_tasks"],
 }
 DEFAULT_TAIL_LINES = 50
 MAX_TAIL_LINES = 500
@@ -54,6 +57,28 @@ class BackgroundTask:
 # through the cached default registry across agents and turns.
 _TASKS: dict[str, dict[str, BackgroundTask]] = {}
 _TASKS_LOCK = threading.RLock()
+_ATEXIT_REGISTERED = False
+
+
+def _atexit_reap_handler() -> None:
+    """Best-effort process-exit cleanup for non-CLI harness hosts."""
+    try:
+        reaped = reap_all_background_tasks()
+        if reaped:
+            print(
+                f"Kader: stopped {len(reaped)} background task(s) on exit.",
+                file=sys.stderr,
+            )
+    except Exception:
+        pass
+
+
+def _ensure_atexit_registered() -> None:
+    global _ATEXIT_REGISTERED
+    with _TASKS_LOCK:
+        if not _ATEXIT_REGISTERED:
+            atexit.register(_atexit_reap_handler)
+            _ATEXIT_REGISTERED = True
 
 
 def _session_bucket(session_id: str | None) -> str:
@@ -149,6 +174,8 @@ def start_background_task(
     with _TASKS_LOCK:
         _TASKS.setdefault(bucket, {})[task_id] = task
 
+    _ensure_atexit_registered()
+
     reaper = threading.Thread(
         target=_reap_after_lifetime,
         args=(task,),
@@ -187,6 +214,48 @@ def read_log_tail(log_path: Path, tail_lines: int = DEFAULT_TAIL_LINES) -> str:
     text = data.decode("utf-8", errors="replace")
     lines = text.splitlines()
     return "\n".join(lines[-tail_lines:])
+
+
+def list_background_tasks(session_id: str | None) -> list[BackgroundTask]:
+    """List tasks for a session bucket, merging in standalone-bucket tasks.
+
+    Uses the same visibility rule as ``find_background_task`` so ``list_tasks``
+    and ``check_task`` never disagree on which tasks a session can see.
+    """
+    bucket = _session_bucket(session_id)
+    buckets = [bucket]
+    if bucket != STANDALONE_SESSION_ID:
+        buckets.append(STANDALONE_SESSION_ID)
+
+    with _TASKS_LOCK:
+        by_id: dict[str, BackgroundTask] = {}
+        for b in buckets:
+            for task_id, task in _TASKS.get(b, {}).items():
+                by_id.setdefault(task_id, task)
+        return sorted(by_id.values(), key=lambda t: t.started_at)
+
+
+def reap_all_background_tasks() -> list[BackgroundTask]:
+    """Kill still-running background tasks across all session buckets.
+
+    Used on CLI exit and via atexit as a safety net. Never raises; returns
+    the tasks that were still running when reaping started.
+    """
+    reaped: list[BackgroundTask] = []
+    try:
+        with _TASKS_LOCK:
+            tasks = [task for bucket in _TASKS.values() for task in bucket.values()]
+    except Exception:
+        return reaped
+
+    for task in tasks:
+        try:
+            if task.process.poll() is None:
+                _kill_process_group(task.pid)
+                reaped.append(task)
+        except Exception:
+            pass
+    return reaped
 
 
 def _reset_tasks_for_tests() -> None:
@@ -278,9 +347,57 @@ class CheckTaskTool(BaseTool[str]):
         return f"check background task {kwargs.get('task_id', '')}".strip()
 
 
+class ListTasksTool(BaseTool[str]):
+    """Tool to list background tasks visible to the current session."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            name="list_tasks",
+            description=(
+                "List background commands started with execute_command "
+                "(run_in_background=True) for this session, showing task ID, "
+                "status (running or exited with exit code), PID, and command. "
+                "Use check_task(task_id=...) for log output, or "
+                "`kill -- -<pid>` to stop a running task."
+            ),
+            parameters=[],
+            category=ToolCategory.UTILITY,
+            direct_execution=True,
+        )
+
+    def execute(self, **kwargs: Any) -> str:
+        """Return a compact one-line-per-task summary for visible tasks."""
+        tasks = list_background_tasks(self._session_id)
+        bucket = _session_bucket(self._session_id)
+        if not tasks:
+            return f"No background tasks found (session '{bucket}')."
+
+        lines = [f"Background tasks (session '{bucket}'):"]
+        for task in tasks:
+            returncode = task.process.poll()
+            status = "running" if returncode is None else f"exited (code {returncode})"
+            short_cmd = " ".join(task.command.split())
+            if len(short_cmd) > 80:
+                short_cmd = short_cmd[:77] + "..."
+            lines.append(f"- {task.task_id}: {status} | PID {task.pid} | {short_cmd}")
+
+        lines.append(
+            "Use check_task(task_id=...) for logs; stop with `kill -- -<pid>`."
+        )
+        return "\n".join(lines)
+
+    async def aexecute(self, **kwargs: Any) -> str:
+        """Async execution (non-blocking listing; delegates to execute)."""
+        return self.execute(**kwargs)
+
+    def get_interruption_message(self, **kwargs: Any) -> str:
+        """Get interruption message for user confirmation."""
+        return "list background tasks"
+
+
 def _companion_factories() -> dict[str, Any]:
     """Map companion tool names to their tool classes."""
-    return {"check_task": CheckTaskTool}
+    return {"check_task": CheckTaskTool, "list_tasks": ListTasksTool}
 
 
 def companion_tool_names(tool_names: list[str]) -> list[str]:

@@ -13,7 +13,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from kader.tools import CheckTaskTool, CommandExecutorTool, get_default_registry
+from kader.tools import (
+    CheckTaskTool,
+    CommandExecutorTool,
+    ListTasksTool,
+    get_default_registry,
+)
 from kader.tools import background_tasks as bt
 
 
@@ -32,7 +37,7 @@ def clean_task_registry():
     # Reset shared cached-registry tool session state to avoid cross-test leaks
     from kader.tools import get_cached_default_registry
 
-    for name in ("execute_command", "check_task"):
+    for name in ("execute_command", "check_task", "list_tasks"):
         cached_tool = get_cached_default_registry().get(name)
         if cached_tool is not None:
             cached_tool.set_session_id(None)
@@ -325,6 +330,7 @@ class TestAgentAndSubagentToolGranting:
         names = agent._build_tool_registry().names
         assert "execute_command" in names
         assert "check_task" in names
+        assert "list_tasks" in names
         assert "read_file" in names
         # Strict allowlist still withholds everything else
         assert "write_file" not in names
@@ -370,17 +376,20 @@ class TestAgentAndSubagentToolGranting:
         assert "check_task" in agent.tools_map
 
     def test_companion_map_and_name_helper(self):
-        assert bt.BACKGROUND_COMPANION_TOOLS["execute_command"] == ["check_task"]
+        assert bt.BACKGROUND_COMPANION_TOOLS["execute_command"] == [
+            "check_task",
+            "list_tasks",
+        ]
         assert bt.companion_tool_names(["grep"]) == ["grep"]
         assert bt.companion_tool_names(["execute_command", "read_file"]) == [
             "execute_command",
             "read_file",
             "check_task",
+            "list_tasks",
         ]
-        assert bt.companion_tool_names(["check_task", "execute_command"]) == [
-            "check_task",
-            "execute_command",
-        ]
+        assert bt.companion_tool_names(
+            ["list_tasks", "check_task", "execute_command"]
+        ) == ["list_tasks", "check_task", "execute_command"]
 
     def test_base_agent_with_tool_list_inherits_check_task(self):
         from kader.agent.base import BaseAgent
@@ -393,6 +402,7 @@ class TestAgentAndSubagentToolGranting:
         )
         assert "execute_command" in agent.tools_map
         assert "check_task" in agent.tools_map
+        assert "list_tasks" in agent.tools_map
 
     def test_base_agent_with_registry_inherits_check_task_idempotently(self):
         from kader.agent.base import BaseAgent
@@ -565,3 +575,142 @@ class TestPosixShellKillIntegration:
                 os.killpg(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+
+
+class TestListTasks:
+    def test_initialization_and_registry(self):
+        tool = ListTasksTool()
+        assert tool.name == "list_tasks"
+        assert tool._direct_execution is True
+        assert tool.schema.parameters == []
+        assert get_default_registry().get("list_tasks") is not None
+
+    def test_empty_session_message(self):
+        out = ListTasksTool().execute()
+        assert "No background tasks found" in out
+
+    def test_lists_running_and_exited_tasks_and_session_scope(self, mock_kader_home):
+        t1 = bt.start_background_task("sleep 10", "/bin/bash", "sess-lt")
+        t2 = bt.start_background_task("false", "/bin/bash", "sess-lt")
+        # Make exited task actually report a returncode via mock
+        t2.process = Mock(pid=t2.pid, poll=Mock(return_value=1))
+
+        other = bt.start_background_task("sleep 20", "/bin/bash", "sess-other")
+        standalone_task = bt.start_background_task("true", "/bin/bash", None)
+
+        tool = ListTasksTool()
+        tool.set_session_id("sess-lt")
+        out = tool.execute()
+
+        assert t1.task_id in out and "running" in out
+        assert t2.task_id in out and "exited (code 1)" in out
+        # Visible per session + standalone fallback
+        assert standalone_task.task_id in out
+        assert other.task_id not in out
+
+        other_tool = ListTasksTool()
+        other_tool.set_session_id("sess-other")
+        assert t1.task_id not in other_tool.execute()
+
+    @pytest.mark.asyncio
+    async def test_list_tasks_aexecute(self):
+        out = await ListTasksTool().aexecute()
+        assert "No background tasks found" in out
+
+
+class TestReaping:
+    def test_reaps_only_running_tasks_across_all_buckets(self):
+        running_1 = SimpleNamespace(pid=101, process=Mock(poll=Mock(return_value=None)))
+        running_2 = SimpleNamespace(pid=102, process=Mock(poll=Mock(return_value=None)))
+        exited = SimpleNamespace(pid=103, process=Mock(poll=Mock(return_value=0)))
+
+        bt._TASKS["s1"] = {"a": running_1, "b": exited}  # type: ignore[assignment]
+        bt._TASKS["s2"] = {"c": running_2}  # type: ignore[assignment]
+
+        with patch("os.killpg") as mock_killpg:
+            reaped = bt.reap_all_background_tasks()
+
+        assert {t.pid for t in reaped} == {101, 102}
+        killed_pgids = {call.args[0] for call in mock_killpg.call_args_list}
+        assert killed_pgids == {101, 102}
+
+    def test_atexit_registered_once_across_spawns(self):
+        with (
+            patch.object(bt, "_ATEXIT_REGISTERED", False),
+            patch("atexit.register") as mock_register,
+        ):
+            bt.start_background_task("sleep 1", "/bin/bash", None)
+            bt.start_background_task("sleep 2", "/bin/bash", "s1")
+
+        assert mock_register.call_count == 1
+        assert mock_register.call_args.args[0] is bt._atexit_reap_handler
+
+    def test_cli_run_reaps_on_exit_and_reports(self):
+        from cli.app import KaderApp
+
+        fake_self = SimpleNamespace(
+            _run_async=Mock(),
+            stop_spinner=Mock(),
+            console=Mock(),
+        )
+        fake_reaped = [Mock(), Mock()]
+
+        with (
+            patch("cli.app.asyncio.run", return_value=None),
+            patch("cli.app.enter_fullscreen"),
+            patch("cli.app.exit_fullscreen") as mock_exit_fs,
+            patch(
+                "kader.tools.background_tasks.reap_all_background_tasks",
+                return_value=fake_reaped,
+            ) as mock_reap,
+        ):
+            KaderApp.run(fake_self)
+
+        mock_reap.assert_called_once()
+        assert mock_exit_fs.called
+        messages = [
+            str(call.args[0])
+            for call in fake_self.console.print.call_args_list
+            if call.args
+        ]
+        assert any("Stopped 2 background task(s)" in m for m in messages)
+
+        # Nothing reaped -> no report printed
+        quiet_self = SimpleNamespace(
+            _run_async=Mock(), stop_spinner=Mock(), console=Mock()
+        )
+        with (
+            patch("cli.app.asyncio.run", return_value=None),
+            patch("cli.app.enter_fullscreen"),
+            patch("cli.app.exit_fullscreen"),
+            patch(
+                "kader.tools.background_tasks.reap_all_background_tasks",
+                return_value=[],
+            ),
+        ):
+            KaderApp.run(quiet_self)
+        assert not quiet_self.console.print.called
+
+
+@pytest.mark.skipif(
+    platform.system() == "Windows", reason="POSIX-only integration test"
+)
+class TestPosixReapIntegration:
+    def test_real_background_task_killed_by_reaper(self, mock_kader_home):
+        cmd = CommandExecutorTool()
+        out = cmd.execute(command="exec sleep 60", run_in_background=True)
+        assert "Background task started" in out, out
+        pid = int(re.search(r"PID: (\d+)", out).group(1))
+
+        reaped = bt.reap_all_background_tasks()
+        assert any(t.pid == pid for t in reaped)
+
+        # Poll the child to reap it (zombies still count for killpg(..., 0))
+        task = next(t for t in reaped if t.pid == pid)
+        for _ in range(50):
+            if task.process.poll() is not None:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail(f"Process {pid} still running after reaping")
+        assert "exited" in CheckTaskTool().execute(task_id=task.task_id)

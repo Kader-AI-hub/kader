@@ -14,6 +14,7 @@ from kader.tools import (
     GrepTool,
     CommandExecutorTool,
     CheckTaskTool,
+    ListTasksTool,
     WebSearchTool,
     WebFetchTool,
     AgentTool,
@@ -152,13 +153,47 @@ result = check_tool.execute(task_id="a1b2c3d4e5f6", tail_lines=100)
   unscoped tasks.
 - **Inheritance with `execute_command`**: background-task tools are part of the
   `execute_command` capability. Any agent whose tool registry ends up with
-  `execute_command` automatically gets `check_task` (and future companions such
-  as `list_tasks`) by default — whether granted by tool name (default registry,
-  sub-agent `tools:` allowlists, `BaseAgent.from_yaml`) or by instance
-  (`BaseAgent(tools=[CommandExecutorTool()])` or a custom `ToolRegistry`
-  containing `CommandExecutorTool()`). This inheritance is by design and has no
-  opt-out in v1; the companion mapping lives in
-  `kader.tools.background_tasks.BACKGROUND_COMPANION_TOOLS`.
+  `execute_command` automatically gets `check_task` and `list_tasks` by default —
+  whether granted by tool name (default registry, sub-agent `tools:` allowlists,
+  `BaseAgent.from_yaml`) or by instance (`BaseAgent(tools=[CommandExecutorTool()])`
+  or a custom `ToolRegistry` containing `CommandExecutorTool()`). This
+  inheritance is by design and has no opt-out in v1; the companion mapping lives
+  in `kader.tools.background_tasks.BACKGROUND_COMPANION_TOOLS`.
+
+### ListTasksTool
+
+`ListTasksTool` (`list_tasks`) lists the background tasks visible to the current
+session (its own session bucket plus the `standalone` fallback — the same
+visibility rule as `check_task`), including both running and exited tasks.
+Takes no parameters and runs without tool confirmation.
+
+```python
+from kader.tools import ListTasksTool
+
+list_tool = ListTasksTool()
+result = list_tool.execute()
+# Background tasks (session '<id>'):
+# - a1b2c3d4e5f6: running | PID 12345 | uvicorn app:app
+# - f6e5d4c3b2a1: exited (code 0) | PID 12340 | pytest tests/
+```
+
+#### Session-close reaping
+
+Because background tasks run in their own detached session/process group, they
+outlive individual turns — so Kader cleans them up when the host process exits:
+
+- **Interactive CLI**: `cli/app.py`'s `run()` `finally` block kills every
+  still-running background task across all session buckets and prints
+  `Stopped N background task(s) on exit.` (printed after fullscreen mode is
+  exited so the screen clear cannot wipe the message). This covers `/exit`,
+  Ctrl+C, and EOF.
+- **Other hosts (YAML harness, custom harnesses)**: an `atexit` handler is
+  registered once on the first background task spawn and performs the same
+  cleanup, printing one line to stderr if it stopped anything.
+
+Reaping terminates process groups with `SIGKILL` and never blocks or raises on
+exit. Log files and session buckets on disk are not deleted by reaping — logs
+remain under `~/.kader/memory/sessions/<session_id>/tasks/`.
 
 ## Web Tools
 

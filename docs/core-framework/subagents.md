@@ -94,7 +94,7 @@ tools:
 | `name`          | Unique subagent identifier (kebab-case preferred). Used as the tool name the planner invokes.              |
 | `objective`     | Description to help the planner decide when to use this subagent. Included in the planner's system prompt. |
 | `system_prompt` | The system prompt defining the subagent's behavior, instructions, and constraints.                         |
-| `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. One exception: listing `execute_command` also grants its companion `check_task` so the sub-agent can poll background tasks it starts. An empty/omitted list grants every standard tool. |
+| `tools`         | Tool names the subagent may use. **A non-empty list is a strict allowlist**: the sub-agent gets exactly those tools (built-in names from the default registry + custom names from `.kader/custom/tools/`) and nothing else — no `read_file`, no `execute_command`, no web unless listed. One exception: listing `execute_command` also grants its companions `check_task` and `list_tasks` so the sub-agent can inspect background tasks it starts. An empty/omitted list grants every standard tool. |
 | `skills`        | Skill names the sub-agent may load. Skills are configured **separately from tools**: absent or empty means no skills tool at all, a list restricts the skills tool to those names. |
 | `max_turns`     | Turn budget for this sub-agent's tool loop (one LLM iteration per turn; default `10`). Absent means the sub-agent inherits the harness/settings budget — a value declared here wins **for this sub-agent only**, leaving the planner and the other sub-agents on the harness value. A non-positive or non-integer value is ignored with a warning. |
 | `max_tool_calls` | Tool calls one run of this sub-agent may execute (default `50`). Inherited, overridden and validated like `max_turns`. |
@@ -107,7 +107,7 @@ Each sub-agent builds its **own** tool registry; the shared default registry is
 only ever read from, so tools attached to one agent never leak into others.
 
 - `tools: [a, b]` → the sub-agent gets exactly `a` and `b` (plus `check_task`
-  when `a` or `b` is `execute_command`). Listing `skills_tool`
+  and `list_tasks` when `a` or `b` is `execute_command`). Listing `skills_tool`
   here grants nothing: skills are controlled by `skills`.
 - `tools: []` / omitted → every standard tool (filesystem, shell, web) plus the
   custom tools named by the allowlist rule above.
