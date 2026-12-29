@@ -29,6 +29,14 @@ def clean_task_registry():
                     task.process.poll.return_value = 0
     bt._reset_tasks_for_tests()
 
+    # Reset shared cached-registry tool session state to avoid cross-test leaks
+    from kader.tools import get_cached_default_registry
+
+    for name in ("execute_command", "check_task"):
+        cached_tool = get_cached_default_registry().get(name)
+        if cached_tool is not None:
+            cached_tool.set_session_id(None)
+
 
 def _mock_running_process(pid: int = 4242) -> Mock:
     proc = Mock()
@@ -419,6 +427,95 @@ class TestAgentAndSubagentToolGranting:
         )
         assert "grep" in agent.tools_map
         assert "check_task" not in agent.tools_map
+
+    def test_subagent_execute_forwards_session_to_command_tools(self):
+        from kader.tools.agent import AgentTool
+
+        agent_tool = AgentTool.from_subagent_config(
+            name="exec-like",
+            objective="Run commands",
+            system_prompt="",
+            tool_names=["execute_command"],
+            skill_names=[],
+        )
+        agent_tool.set_session_id("sess-from-parent")
+
+        captured: dict = {}
+
+        def fake_build_agent(registry, *args, **kwargs):
+            # Capture at worker-build time, after session propagation ran.
+            captured["session_ids"] = {t.name: t._session_id for t in registry.tools}
+            fake_worker = Mock()
+            fake_worker.invoke.return_value = "worker finished"
+            return fake_worker
+
+        with (
+            patch.object(agent_tool, "_build_agent", side_effect=fake_build_agent),
+            patch("kader.tools.agent.Checkpointer", side_effect=Exception("skip")),
+        ):
+            out = agent_tool.execute(task="start server", context="")
+
+        assert "Agent execution failed" not in out
+        assert captured["session_ids"]["execute_command"] == "sess-from-parent"
+        assert captured["session_ids"]["check_task"] == "sess-from-parent"
+
+    def test_subagent_execute_without_session_uses_standalone(self):
+        from kader.tools.agent import AgentTool
+
+        agent_tool = AgentTool.from_subagent_config(
+            name="standalone-exec",
+            objective="Run commands",
+            system_prompt="",
+            tool_names=["execute_command"],
+            skill_names=[],
+        )
+
+        captured: dict = {}
+
+        def fake_build_agent(registry, *args, **kwargs):
+            captured["session_ids"] = {t.name: t._session_id for t in registry.tools}
+            fake_worker = Mock()
+            fake_worker.invoke.return_value = "worker finished"
+            return fake_worker
+
+        with (
+            patch.object(agent_tool, "_build_agent", side_effect=fake_build_agent),
+            patch("kader.tools.agent.Checkpointer", side_effect=Exception("skip")),
+        ):
+            agent_tool.execute(task="start server", context="")
+
+        assert captured["session_ids"]["execute_command"] == "standalone"
+        assert bt._session_bucket(captured["session_ids"]["execute_command"]) == (
+            "standalone"
+        )
+
+    def test_propagate_session_helper_sets_all_tools(self):
+        from kader.tools.agent import AgentTool
+
+        agent_tool = AgentTool.from_subagent_config(
+            name="shell-agent",
+            objective="Run commands",
+            system_prompt="",
+            tool_names=["execute_command"],
+            skill_names=[],
+        )
+        registry = agent_tool._build_tool_registry()
+        agent_tool._propagate_session_to_tools(registry, "sess-xyz")
+
+        assert registry.get("execute_command")._session_id == "sess-xyz"
+        assert registry.get("check_task")._session_id == "sess-xyz"
+
+        # Logs must now go under the real session directory, not standalone
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            mock_popen.return_value = _mock_running_process()
+            out = registry.get("execute_command").execute(
+                command="sleep 5", run_in_background=True
+            )
+        assert "/sessions/sess-xyz/tasks/" in out
+        assert "/standalone/tasks/" not in out
 
 
 @pytest.mark.skipif(

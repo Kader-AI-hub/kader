@@ -379,6 +379,18 @@ class AgentTool(BaseTool[str]):
 
         return registry
 
+    def _propagate_session_to_tools(
+        self, registry: ToolRegistry, session_id: str
+    ) -> None:
+        """Propagate session ID to the worker registry's tools.
+
+        Mirrors ``BaseAgent._propagate_session_to_tools`` for sub-agent workers,
+        which are built without persistence and never call ``_load_session``.
+        """
+        for tool in registry.tools:
+            if hasattr(tool, "set_session_id"):
+                tool.set_session_id(session_id)
+
     def _build_agent(
         self,
         tools: ToolRegistry,
@@ -492,6 +504,11 @@ class AgentTool(BaseTool[str]):
 
         # Build this agent's own registry (never the shared cached one)
         tools = self._build_tool_registry()
+        # Worker agents have no session manager of their own, so forward this
+        # agent's session ID (or "standalone") to their tools. Without this,
+        # tools using session-scoped state (e.g. background task logs) would
+        # fall back to the standalone bucket even inside a real session.
+        self._propagate_session_to_tools(tools, main_session_id)
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
@@ -646,6 +663,11 @@ class AgentTool(BaseTool[str]):
 
         # Build this agent's own registry (never the shared cached one)
         tools = self._build_tool_registry()
+        # Worker agents have no session manager of their own, so forward this
+        # agent's session ID (or "standalone") to their tools. Without this,
+        # tools using session-scoped state (e.g. background task logs) would
+        # fall back to the standalone bucket even inside a real session.
+        self._propagate_session_to_tools(tools, main_session_id)
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
