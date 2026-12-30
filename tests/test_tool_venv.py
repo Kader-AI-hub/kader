@@ -202,11 +202,9 @@ def test_paths_go_last_with_the_newest_scope_first(tmp_path):
     ]
 
 
-def test_requirements_file_locations():
-    assert requirements_file(Path("t/demo/__init__.py")) == Path(
-        "t/demo/requirements.txt"
-    )
-    assert requirements_file(Path("t/demo.py")) == Path("t/demo.requirements.txt")
+@pytest.mark.parametrize("tool", ["t/demo/__init__.py", "t/demo.py"])
+def test_requirements_belong_in_the_tools_directory(tool):
+    assert requirements_file(Path(tool)) == Path("t/demo/requirements.txt")
 
 
 def test_requirements_are_shown_in_full(tmp_path):
@@ -262,6 +260,44 @@ def test_kaders_own_packages_are_not_shadowed(uv, tmp_path):
     # PathFinder searches sys.path itself, ignoring what is already imported.
     assert str(ToolVenv(env).site_packages) in sys.path
     assert not PathFinder.find_spec("loguru").origin.startswith(str(env))
+
+
+def test_single_file_tool_cannot_declare_packages(uv, tmp_path):
+    asked, warnings = [], []
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "demo_tool.py").write_text(TOOL.format(name="d", top="", body="pass"))
+    beside = tools / "demo_tool.requirements.txt"
+    beside.write_text("demo_pkg\n")
+    loader = _loader(
+        tools, tmp_path / "env", lambda *args: asked.append(args), warnings.append
+    )
+
+    assert loader.list_tools() == []
+    assert asked == uv == []
+    assert len(warnings) == 1
+    assert str(tools / "demo_tool" / "__init__.py") in warnings[0]
+    assert str(tools / "demo_tool" / "requirements.txt") in warnings[0]
+
+
+def test_single_file_tool_ignores_a_directorys_requirements(uv, tmp_path):
+    tools = tmp_path / "tools"
+    (tools / "demo_tool").mkdir(parents=True)
+    (tools / "demo_tool" / "requirements.txt").write_text("demo_pkg\n")
+    (tools / "demo_tool.py").write_text(TOOL.format(name="d", top="", body="pass"))
+
+    assert len(_loader(tools, tmp_path / "env").list_tools()) == 1
+    assert uv == []
+
+
+def test_single_file_tool_is_told_to_move_when_a_package_is_missing(tmp_path):
+    warnings = []
+    top = "import demo_not_installed"
+    (tmp_path / "demo_tool.py").write_text(TOOL.format(name="d", top=top, body="pass"))
+
+    assert _loader(tmp_path, tmp_path / "env", warn=warnings.append).list_tools() == []
+    assert "Move the tool to" in warnings[0]
+    assert str(tmp_path / "demo_tool" / "requirements.txt") in warnings[0]
 
 
 def test_tool_without_requirements_creates_nothing(uv, tmp_path):
@@ -503,7 +539,8 @@ def test_require_hashes_is_not_mistaken_for_a_file(tmp_path):
 
 def test_the_tool_name_cannot_hide_the_question(uv, tmp_path):
     asked, warnings = [], []
-    tool = tmp_path / "demo.py"
+    tool = tmp_path / "demo" / "__init__.py"
+    tool.parent.mkdir()
     tool.write_text("")
     requirements_file(tool).write_text("demo_pkg\n")
 

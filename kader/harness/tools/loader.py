@@ -21,7 +21,7 @@ from .venv import (
     ToolVenv,
     ToolVenvError,
     clean_text,
-    read_requirements,
+    declared_packages,
     require_uv,
     requirements_file,
 )
@@ -44,9 +44,14 @@ def describe_tool_error(name: str, error: Exception, tool_file: Path) -> str:
         module = error.name.split(".")[0]
         # A missing submodule of an installed package is not a missing package.
         if module == error.name and module != name:
+            requirements = requirements_file(tool_file)
+            move = ""
+            if tool_file.name != "__init__.py":
+                new_file = requirements.with_name("__init__.py")
+                move = f'Move the tool to "{new_file}". '
             return (
                 f"{skipped}: it needs the Python package '{module}', which is "
-                f'not installed. Add it to "{requirements_file(tool_file)}" and '
+                f'not installed. {move}Add it to "{requirements}" and '
                 "restart Kader (the package name can differ from the import name)"
             )
     return f"{skipped}: {type(error).__name__}: {error}"
@@ -163,13 +168,13 @@ class ToolLoader:
         Returns:
             False if the tool must be skipped (the user has been told why)
         """
-        requirements = requirements_file(tool_file)
-        if self._venv is None or not requirements.is_file():
+        if self._venv is None:
             return True
         try:
-            packages = read_requirements(requirements)
+            packages = declared_packages(tool_file)
             if not packages:
                 return True
+            requirements = requirements_file(tool_file)
             if not self._venv.is_installed(requirements):
                 require_uv()  # before asking: a yes would be useless without it
                 if self._approve_install is None or not self._approve_install(

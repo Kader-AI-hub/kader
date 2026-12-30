@@ -55,15 +55,45 @@ def requirements_file(tool_file: Path) -> Path:
     """
     Return where a tool declares its packages (the file may not exist).
 
+    Only a tool in a directory can declare packages. For a single-file tool
+    this is the place after moving it into one.
+
     Args:
         tool_file: The tool's ``<name>/__init__.py`` or ``<name>.py``
 
     Returns:
-        ``<name>/requirements.txt`` or ``<name>.requirements.txt``
+        ``<name>/requirements.txt``
     """
     if tool_file.name == "__init__.py":
         return tool_file.with_name("requirements.txt")
-    return tool_file.with_name(f"{tool_file.stem}.requirements.txt")
+    return tool_file.with_suffix("") / "requirements.txt"
+
+
+def declared_packages(tool_file: Path) -> list[str]:
+    """
+    Return the packages a tool declares, ready to show to the user.
+
+    Args:
+        tool_file: The tool's ``<name>/__init__.py`` or ``<name>.py``
+
+    Returns:
+        The lines of its requirements file, or an empty list
+
+    Raises:
+        ToolVenvError: If a single-file tool has a requirements file next to
+            it, or the file cannot be used
+    """
+    requirements = requirements_file(tool_file)
+    if tool_file.name == "__init__.py":
+        return read_requirements(requirements) if requirements.is_file() else []
+    beside = tool_file.with_name(f"{tool_file.stem}.requirements.txt")
+    if beside.is_file():
+        raise ToolVenvError(
+            "a tool that needs packages must be in its own directory. "
+            f'Move "{tool_file}" to "{requirements.with_name("__init__.py")}" '
+            f'and "{beside}" to "{requirements}"'
+        )
+    return []
 
 
 def clean_text(text: str) -> str:
@@ -383,6 +413,7 @@ __all__ = [
     "ToolVenv",
     "ToolVenvError",
     "clean_text",
+    "declared_packages",
     "find_uv",
     "project_venv_dir",
     "read_requirements",

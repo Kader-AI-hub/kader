@@ -12,8 +12,8 @@ from .venv import (
     ToolVenv,
     ToolVenvError,
     clean_text,
+    declared_packages,
     project_venv_dir,
-    read_requirements,
     requirements_file,
     user_venv_dir,
 )
@@ -40,13 +40,12 @@ def _package_status(
     name: str, scope: str, tool_file: Path, venv: ToolVenv
 ) -> ToolStatus:
     """Compare a tool's requirements with what its environment has."""
-    requirements = requirements_file(tool_file)
     name = clean_text(name)
     try:
-        packages = read_requirements(requirements) if requirements.is_file() else []
+        packages = declared_packages(tool_file)
         if not packages:
             return ToolStatus(name, scope, "no packages declared")
-        if venv.is_installed(requirements):
+        if venv.is_installed(requirements_file(tool_file)):
             return ToolStatus(name, scope, "packages installed")
     except (ToolVenvError, OSError) as e:
         return ToolStatus(name, scope, clean_text(str(e)), ok=False)

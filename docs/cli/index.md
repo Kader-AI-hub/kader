@@ -495,17 +495,17 @@ Project-level tools in `./.kader/custom/tools/` are automatically discovered and
 
 ### Tools That Need Extra Packages
 
-If a tool imports packages that Kader does not ship, list them in a
-requirements file next to it:
+A tool that imports packages Kader does not ship must be in its own directory,
+at project level and at user level. List the packages in its `requirements.txt`:
 
 ```
-.kader/custom/tools/
-├── sales_report/
-│   ├── __init__.py
-│   └── requirements.txt            # a tool in a directory
-├── quick_stats.py
-└── quick_stats.requirements.txt    # a single-file tool
+.kader/custom/tools/sales_report/
+├── __init__.py
+├── agent.json          # optional, see Agent Targeting
+└── requirements.txt
 ```
+
+A single `.py` file is only for tools that need no extra packages.
 
 When Kader starts, it shows what the tool wants to install and asks you first.
 This needs [uv](https://docs.astral.sh/uv/). Kader asks again only when the

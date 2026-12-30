@@ -60,6 +60,21 @@ def test_project_tools(home, monkeypatch):
     }
 
 
+def test_single_file_tool_with_requirements_is_a_problem(home):
+    for kader_dir in (Path.cwd() / ".kader", home / ".kader"):
+        tools = kader_dir / "custom" / "tools"
+        tools.mkdir(parents=True)
+        (tools / "demo.py").write_text(RUNS_IF_IMPORTED)
+        (tools / "demo.requirements.txt").write_text("pandas\n")
+
+    states = _states([{"name": "demo"}])
+
+    assert set(states) == {("project", "demo"), ("user", "demo")}
+    for state, ok in states.values():
+        assert "must be in its own directory" in state
+        assert not ok
+
+
 def test_user_tools(home):
     _add_tool(home / ".kader", "missing", "pandas\n")
     _add_tool(home / ".kader", "off", "pandas\n")
