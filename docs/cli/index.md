@@ -18,6 +18,7 @@ The `kader` command-line tool provides one-shot operations without entering an i
 | `kader run --yaml FILE [QUERY]` | Run a harness described by a YAML file (plain output, no fancy UI) |
 | `kader update` | Check for and install updates |
 | `kader connect` | Connect a provider or service by setting its API key (supports `--provider`) |
+| `kader doctor` | Check custom tools and the packages they need |
 | `kader --version` / `-v` | Show the installed version |
 | `kader --help` | Show help with all commands |
 
@@ -64,6 +65,18 @@ Check PyPI for a newer version. If available, runs `uv tool upgrade kader`.
 ```bash
 kader update
 ```
+
+### kader doctor
+
+List the custom tools of the current project and of the user, and whether the
+packages they declare are installed. It only looks: no tool is run and nothing
+is installed. The exit code is `1` when something needs attention.
+
+```bash
+kader doctor
+```
+
+See [Tools That Need Extra Packages](#tools-that-need-extra-packages).
 
 ### kader init
 
@@ -480,6 +493,44 @@ User-level tools must be explicitly enabled in `~/.kader/settings.json`:
 
 Project-level tools in `./.kader/custom/tools/` are automatically discovered and loaded. They don't require any configuration — just add the tool to the directory.
 
+### Tools That Need Extra Packages
+
+A tool that imports packages Kader does not ship must be in its own directory,
+at project level and at user level. List the packages in its `requirements.txt`:
+
+```
+.kader/custom/tools/sales_report/
+├── __init__.py
+├── agent.json          # optional, see Agent Targeting
+└── requirements.txt
+```
+
+A single `.py` file is only for tools that need no extra packages.
+
+When Kader starts, it shows what the tool wants to install and asks you first.
+This needs [uv](https://docs.astral.sh/uv/). Kader asks again only when the
+requirements file changes, or at the next start if you said no.
+
+| Tools | Packages are installed in |
+| ----- | ------------------------- |
+| User-level | `~/.kader/venv/` |
+| Project-level | `<project>/.kader/.venv/` |
+
+- To install without being asked, set `"auto_install_tool_deps": true` in
+  `~/.kader/settings.json`. Installing a package can run its code, so only do
+  this if you trust the tools of every project you open.
+- You can also install the packages yourself: the warning of a skipped tool
+  shows the commands. Kader notices them at the next start.
+- `examples/harness_tool_deps` is a complete example with a sub-agent.
+- List every package in the file itself. Including another file with `-r` or
+  `-c` is not supported, because the question could not show its packages.
+- When no one can answer (for example in a script), the tool is skipped with a
+  warning unless that setting is on.
+- A tool that cannot be loaded never stops Kader: a warning names the tool and
+  the missing package. `kader doctor` shows the state of all tools.
+- Tools run inside Kader's own process. Kader's own packages always win, and
+  two tools cannot use different versions of the same package at once.
+
 ### Refresh Command
 
 Use `/refresh` to reload settings and tools without restarting the CLI:
@@ -648,6 +699,7 @@ Settings update automatically when switching models via `/models` — the model 
 | `callbacks`           | List of user-level callbacks to enable | `[]`          |
 | `use_persistence`     | Persist conversations (unless a harness pins it in code) | `false` |
 | `interrupt_before_tool` | Ask before running tools (unless a harness pins it in code) | `true` |
+| `auto_install_tool_deps` | Install the packages custom tools declare without asking | `false` |
 
 The interactive CLI always persists sessions (`use_persistence = True` in
 code) and takes `interrupt_before_tool` from this file, so set

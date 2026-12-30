@@ -1,0 +1,2 @@
+# Not shipped with Kader: it asks before installing this into .kader/.venv
+pandas>=2

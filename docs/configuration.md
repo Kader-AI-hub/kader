@@ -37,6 +37,7 @@ When the kader module is imported for the first time, it automatically creates a
 ├── custom/
 │   ├── callbacks/        # User-level callbacks
 │   └── tools/            # User-level custom tools
+├── venv/                 # Packages of user-level custom tools
 └── KADER.md              # Agent instructions file
 ```
 
@@ -141,7 +142,8 @@ Each agent is one block holding its provider, model and thinking effort:
   "use_persistence": false,
   "interrupt_before_tool": true,
   "max_turns": 10,
-  "max_tool_calls": 50
+  "max_tool_calls": 50,
+  "auto_install_tool_deps": false
 }
 ```
 
@@ -157,6 +159,7 @@ Each agent is one block holding its provider, model and thinking effort:
 | `interrupt_before_tool` | Pause for confirmation before running tools (when a harness does not set it in code) | `true` |
 | `max_turns` | LLM iterations allowed in an agent's tool loop before the run is closed with a "max turns reached" summary (when a harness or sub-agent does not set it) | `10` |
 | `max_tool_calls` | Tool calls one agent run may execute before it is closed with a summary (when a harness or sub-agent does not set it) | `50` |
+| `auto_install_tool_deps` | Install the packages custom tools declare without asking. See [Tools That Need Extra Packages](cli/index.md#tools-that-need-extra-packages) | `false` |
 
 Both budgets must be positive integers; a bad value is ignored with a warning
 and the default is kept. Precedence, highest first: a sub-agent's own YAML value

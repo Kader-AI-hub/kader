@@ -4,6 +4,7 @@ Usage:
   kader                    Launch the interactive Kader AI coding agent
   kader chat -q "..."      Send a one-shot query to the AI agent (no persistence)
   kader connect            Connect a provider or service by setting its API key
+  kader doctor             Check custom tools and the packages they need
   kader init               Initialize .kader directory and generate KADER.md
   kader model              Show and switch LLM models
   kader sessions           List saved sessions and resume one
@@ -24,6 +25,7 @@ from typing import Any, Optional, Sequence
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from tenacity import RetryError
@@ -44,6 +46,8 @@ from kader.harness import (
     run_yaml_harness,
     save_settings,
 )
+from kader.harness.tools.status import check_tools
+from kader.harness.tools.venv import find_uv
 from kader.prompts.cli_prompts import InitCommandPrompt
 from kader.providers import LLMProviderFactory
 from kader.tools.agent import AgentTool
@@ -679,6 +683,41 @@ def connect_cmd(
     else:
         console.print(
             f"  [kader.red]\u2717[/kader.red] Failed to save API key for {provider_name.title()}."
+        )
+        raise typer.Exit(code=1)
+
+
+@app.command(name="doctor")
+def doctor_cmd() -> None:
+    """Check custom tools and the packages they need (changes nothing)."""
+    if find_uv() is not None:
+        console.print("  [kader.green]\u2713[/kader.green] uv is installed")
+    else:
+        console.print(
+            "  [kader.yellow]\\[!][/kader.yellow] uv was not found. Tools with a "
+            "requirements.txt need it: https://docs.astral.sh/uv/"
+        )
+
+    statuses = check_tools(load_settings(), Path.cwd() / ".kader")
+    if not statuses:
+        console.print("  No custom tools found.")
+        return
+
+    table = Table(title="Custom Tools")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Scope")
+    table.add_column("Status", overflow="fold")
+    for status in statuses:
+        mark = "[green]\u2713[/green]" if status.ok else "[red]\u2717[/red]"
+        table.add_row(
+            escape(status.name), status.scope, f"{mark} {escape(status.state)}"
+        )
+    console.print(table)
+
+    if not all(status.ok for status in statuses):
+        console.print(
+            "  Start `kader` to be asked to install missing packages, or set "
+            '"auto_install_tool_deps": true in ~/.kader/settings.json.'
         )
         raise typer.Exit(code=1)
 

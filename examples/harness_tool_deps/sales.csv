@@ -1,0 +1,6 @@
+region,product,units,revenue
+North,Widget,10,100.0
+North,Gadget,5,250.0
+South,Widget,20,200.0
+South,Gadget,2,100.0
+East,Widget,7,70.0

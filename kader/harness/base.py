@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version as get_version
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loguru import logger
+from rich.markup import escape
 from tenacity import (
     AsyncRetrying,
     RetryError,
@@ -194,6 +196,9 @@ class BaseHarness:
         # Subagent tracking state for UI context
         self._subagent_tracker: SubagentTrackerCallback | None = None
 
+        # Custom tool installs the user refused; not asked again this session
+        self._declined_installs: set[tuple[str, ...]] = set()
+
         self._workflow = self._create_workflow(self._current_model)
 
     def _resolve_overrides(self) -> None:
@@ -309,6 +314,64 @@ class BaseHarness:
 
     # ── Workflow construction ────────────────────────────────────────
 
+    def _warn_user(self, message: str) -> None:
+        """Show a plain-text warning (escaped: UIs may render Rich markup)."""
+        self.ui.print_system_message(escape(message), style="kader.yellow")
+
+    def _approve_tool_install(self, name: str, packages: list[str]) -> bool:
+        """Decide whether a custom tool's packages may be installed.
+
+        ``auto_install_tool_deps`` in the user's settings approves everything.
+        Otherwise the user is asked, once per session for the same packages;
+        when no one can answer, the answer is no.
+
+        Args:
+            name: Name of the tool.
+            packages: Lines of its requirements file.
+
+        Returns:
+            Whether to install them.
+        """
+        if not self._settings.auto_install_tool_deps:
+            request = (name, *packages)
+            if request in self._declined_installs:
+                return False
+            if not self._ask_tool_install(name, packages):
+                self._declined_installs.add(request)
+                return False
+        self.ui.print_system_message(
+            escape(f"Installing packages for '{name}'. This can take a while...")
+        )
+        return True
+
+    def _ask_tool_install(self, name: str, packages: list[str]) -> bool:
+        """Show what a tool wants to install and ask for permission."""
+        ui = self.ui
+        if not ui.can_ask():
+            return False
+
+        self._warn_user(f"Custom tool '{name}' wants to install these packages:")
+        for package in packages:
+            self._warn_user(f"  {package}")
+
+        async def ask() -> bool:
+            question = "Install them? Installing a package can run its code."
+            answer = await ui.choice(
+                question, [("yes", "Yes - Install"), ("no", "No - Skip this tool")]
+            )
+            if answer is None and ui.can_ask():
+                # No menu in this UI.
+                answer = await ui.prompt(f"{question} [y/N] ")
+            return (answer or "").strip().lower() in ("y", "yes")
+
+        # Tools load in synchronous code, sometimes inside a running loop
+        # (e.g. after /models), so the question gets a loop of its own.
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, ask()).result()
+        except (EOFError, KeyboardInterrupt):
+            return False
+
     def _create_workflow(
         self, model_name: str, session_id: str | None = None
     ) -> PlannerExecutorWorkflow:
@@ -354,7 +417,10 @@ class BaseHarness:
             executor_tools,
             subagent_tools,
         ) = load_tools_from_settings(
-            self._settings, project_kader_dir=self._project_kader_dir
+            self._settings,
+            project_kader_dir=self._project_kader_dir,
+            on_warning=self._warn_user,
+            approve_install=self._approve_tool_install,
         )
 
         # The planner can put decisions to the user. A project's own
