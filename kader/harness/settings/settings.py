@@ -54,6 +54,7 @@ _JSON_KEY_MAP: dict[str, str] = {
     "interrupt_before_tool": "interrupt_before_tool",
     "max_turns": "max_turns",
     "max_tool_calls": "max_tool_calls",
+    "auto_install_tool_deps": "auto_install_tool_deps",
 }
 
 _FIELD_KEY_MAP: dict[str, str] = {v: k for k, v in _JSON_KEY_MAP.items()}
@@ -222,6 +223,8 @@ class KaderSettings:
             ``max_turns`` overrides both for that sub-agent only.
         max_tool_calls: Tool calls one agent run may execute. Overridden the
             same way as ``max_turns``.
+        auto_install_tool_deps: Whether the packages custom tools declare are
+            installed without asking.
     """
 
     VALID_PROVIDERS: ClassVar[set[str]] = VALID_PROVIDERS
@@ -236,6 +239,7 @@ class KaderSettings:
     interrupt_before_tool: bool
     max_turns: int
     max_tool_calls: int
+    auto_install_tool_deps: bool
 
     def __init__(
         self,
@@ -255,6 +259,7 @@ class KaderSettings:
         interrupt_before_tool: bool = True,
         max_turns: int = DEFAULT_MAX_TURNS,
         max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
+        auto_install_tool_deps: bool = False,
     ) -> None:
         """Build settings from nested blocks and/or legacy flat values.
 
@@ -273,6 +278,7 @@ class KaderSettings:
             interrupt_before_tool: Pause for tool confirmation by default.
             max_turns: Turn budget for the agent tool loop (default: 10).
             max_tool_calls: Tool calls one agent run may execute (default: 50).
+            auto_install_tool_deps: Install custom tools' packages unasked.
 
         Raises:
             ValueError: If a provider, thinking effort or budget is not
@@ -304,6 +310,7 @@ class KaderSettings:
         self.subagents = list(subagents) if subagents is not None else []
         self.use_persistence = use_persistence
         self.interrupt_before_tool = interrupt_before_tool
+        self.auto_install_tool_deps = auto_install_tool_deps
         for name, value in (
             ("max_turns", max_turns),
             ("max_tool_calls", max_tool_calls),
@@ -383,6 +390,7 @@ class KaderSettings:
             "auto_update",
             "use_persistence",
             "interrupt_before_tool",
+            "auto_install_tool_deps",
         }
         int_fields = {"max_turns", "max_tool_calls"}
         defaults = cls()

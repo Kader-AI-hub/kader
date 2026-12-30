@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, Callable
 
 from loguru import logger
 
@@ -15,6 +16,7 @@ from kader.tools.base import BaseTool
 
 from ..settings.settings import KaderSettings
 from .loader import ToolLoader
+from .venv import ToolVenv, project_venv_dir, user_venv_dir
 
 
 def _parse_agent_target(agent_str: str | None) -> list[str]:
@@ -39,6 +41,14 @@ def _parse_agent_target(agent_str: str | None) -> list[str]:
     else:
         logger.warning(f"Unknown agent target '{agent_str}', defaulting to 'both'")
         return ["both"]
+
+
+def _is_enabled(config: dict[str, Any]) -> bool:
+    """Whether a tool entry of settings.json is enabled (the default)."""
+    enabled = config.get("enabled", "true")
+    if isinstance(enabled, str):
+        return enabled.lower() == "true"
+    return bool(enabled)
 
 
 def _route_tool(
@@ -91,6 +101,8 @@ def _load_project_tool_agent_config(tool_dir: Path) -> list[str]:
 def load_tools_from_settings(
     settings: KaderSettings,
     project_kader_dir: Path | None = None,
+    on_warning: Callable[[str], None] | None = None,
+    approve_install: Callable[[str, list[str]], bool] | None = None,
 ) -> tuple[list[BaseTool], list[BaseTool], list[BaseTool]]:
     """
     Load custom tools based on settings configuration.
@@ -109,6 +121,11 @@ def load_tools_from_settings(
         project_kader_dir: The project's ``.kader`` directory. Defaults to
             ``./.kader`` (the current directory) so existing callers are
             unchanged; harnesses pass their own project directory.
+        on_warning: Called with a plain-text message for the user each time a
+            tool is skipped because it could not be imported or created.
+        approve_install: Called with a tool's name and its requirements before
+            they are installed; returns whether to go ahead. Without it,
+            nothing is installed and tools with missing packages are skipped.
 
     Returns:
         Tuple of ``(planner_tools, executor_tools, subagent_tools)`` — lists
@@ -120,13 +137,23 @@ def load_tools_from_settings(
     executor_tools: list[BaseTool] = []
     subagent_tools: list[BaseTool] = []
 
-    project_tools_dir = (
-        (project_kader_dir or Path.cwd() / ".kader") / "custom" / "tools"
-    )
+    project_kader_dir = project_kader_dir or Path.cwd() / ".kader"
+    project_tools_dir = project_kader_dir / "custom" / "tools"
     user_tools_dir = Path.home() / ".kader" / "custom" / "tools"
 
-    project_loader = ToolLoader(tools_dirs=[project_tools_dir])
-    user_loader = ToolLoader(tools_dirs=[user_tools_dir], priority_dir=user_tools_dir)
+    project_loader = ToolLoader(
+        tools_dirs=[project_tools_dir],
+        on_warning=on_warning,
+        venv=ToolVenv(project_venv_dir(project_kader_dir)),
+        approve_install=approve_install,
+    )
+    user_loader = ToolLoader(
+        tools_dirs=[user_tools_dir],
+        priority_dir=user_tools_dir,
+        on_warning=on_warning,
+        venv=ToolVenv(user_venv_dir()),
+        approve_install=approve_install,
+    )
 
     project_tool_classes = project_loader.list_tools()
     project_tool_names: set[str] = set()
@@ -161,6 +188,7 @@ def load_tools_from_settings(
             logger.warning(
                 f"Failed to instantiate project tool {tool_class.__name__}: {e}"
             )
+            project_loader.report_failure(tool_class.__module__, e, tool_class)
 
     tool_configs = settings.tools or []
     for config in tool_configs:
@@ -168,17 +196,10 @@ def load_tools_from_settings(
             continue
 
         name = config.get("name")
-        enabled_str = config.get("enabled", "true")
-        enabled = (
-            enabled_str.lower() == "true"
-            if isinstance(enabled_str, str)
-            else bool(enabled_str)
-        )
-
         if not name:
             continue
 
-        if not enabled:
+        if not _is_enabled(config):
             logger.debug(f"Skipping disabled tool: {name}")
             continue
 
@@ -202,6 +223,7 @@ def load_tools_from_settings(
             logger.info(f"Loaded user tool: {name} (agents: {agent_targets})")
         except Exception as e:
             logger.warning(f"Failed to instantiate user tool {name}: {e}")
+            user_loader.report_failure(name, e, tool_class)
 
     return planner_tools, executor_tools, subagent_tools
 

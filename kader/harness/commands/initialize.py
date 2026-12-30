@@ -98,6 +98,11 @@ class InitializeCommand(BaseCommand):
             # Show preview
             preview = result[:500] + "..." if len(result) > 500 else result
             ui.print_raw(f"\n```markdown\n{preview}\n```")
+            ui.print_raw(
+                "  [kader.cyan]▶[/kader.cyan] Custom tools go in "
+                "`.kader/custom/tools/<name>/`. List the Python packages a tool "
+                "needs in its `requirements.txt`; `kader doctor` checks them."
+            )
 
         except Exception as e:
             ui.print_raw(f"  [kader.red]✗[/kader.red] Error generating KADER.md: {e}")

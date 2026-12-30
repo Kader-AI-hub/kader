@@ -1,0 +1,6 @@
+# A harness whose only sub-agent uses a custom tool that needs pandas.
+# Models are not set here, so they come from ~/.kader/settings.json.
+name: analyst
+use_persistence: false
+interrupt_before_tool: true
+use_default_executor: false   # only the sub-agent in .kader/subagents
