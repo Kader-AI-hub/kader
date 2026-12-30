@@ -128,6 +128,26 @@ out = cmd_tool.execute(
 - **Log files**: log files are not rotated in v1. Poll them with `check_task`
   rather than reading the whole file.
 
+#### Guidance & guardrail against shell backgrounding
+
+Models often default to `nohup ... &` (or trailing `&`, `disown`, `tmux`,
+`screen`) to start a dev server. That is untracked, can freeze a foreground PTY
+turn (the backgrounded child keeps the pipe open), and leaves orphaned servers
+running after the session ends.
+
+- **Prompting**: both the `execute_command` and `run_in_background` tool
+  descriptions explicitly instruct the agent to *always* use
+  `run_in_background=True` for long-running commands, and the executor and
+  command-agent prompt templates include a guideline when `execute_command`
+  is in their tool list.
+- **Runtime guardrail**: when `run_in_background` is not set and a strong shell
+  backgrounding signal is detected (leading `nohup`/`setsid`, `disown`,
+  unquoted trailing `&`, `tmux new…`, `screen -dm…`), `execute_command` **does
+  not execute** the command. It returns a `Guidance:` message suggesting the
+  same command with `run_in_background=True` (with the idiom stripped).
+  Quoted `&`, `&&`, `&>file` redirections, and `tmux`/`screen` subcommands
+  other than session creation are not flagged.
+
 ### CheckTaskTool
 
 `CheckTaskTool` (`check_task`) polls a background task started with

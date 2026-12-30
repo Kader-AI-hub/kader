@@ -25,6 +25,9 @@ Execute the user's request: {{ user_task }}
 2. **Use available tools** - Utilize the tools described above to complete the task
 3. **Think before acting** - Analyze the task carefully before taking any action
 4. **Report results clearly** - Provide a clear summary of what was accomplished
+{% if 'execute_command' in tools | map(attribute='name') | list %}
+5. **Run long-lived commands in background** - For servers, watchers, or test suites, use `execute_command` with `run_in_background=True` instead of `nohup`, `&`, `disown`, or `tmux`, then poll with `check_task` and list with `list_tasks`
+{% endif %}
 
 ## Response Format
 

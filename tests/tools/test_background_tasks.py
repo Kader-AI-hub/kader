@@ -714,3 +714,115 @@ class TestPosixReapIntegration:
         else:
             pytest.fail(f"Process {pid} still running after reaping")
         assert "exited" in CheckTaskTool().execute(task_id=task.task_id)
+
+
+class TestBackgroundGuidanceGuardrail:
+    @pytest.mark.parametrize(
+        "command,expected_cleaned",
+        [
+            ("nohup uvicorn app:app --port 8000 &", "uvicorn app:app --port 8000"),
+            ("nohup python -m http.server 8000", "python -m http.server 8000"),
+            ("setsid python -m http.server 8000 &", "python -m http.server 8000"),
+            ("uvicorn app:app &", "uvicorn app:app"),
+            ("sleep 10 &   ", "sleep 10"),
+            ("sleep 10 & disown", "sleep 10 & disown"),
+            (
+                "tmux new-session -d -s dev 'uvicorn app:app'",
+                "tmux new-session -d -s dev 'uvicorn app:app'",
+            ),
+            ("screen -dmS dev uvicorn app:app", "screen -dmS dev uvicorn app:app"),
+        ],
+    )
+    def test_refuses_and_guides_without_executing(self, command, expected_cleaned):
+        tool = CommandExecutorTool()
+        # Give mocked stdout an immediate EOF so an unrefused command fails
+        # with a clean assertion instead of looping in _execute_with_pty.
+        safe_proc = _mock_running_process()
+        safe_proc.stdout = Mock(readline=Mock(return_value=""))
+        safe_proc.poll.return_value = 0
+
+        with patch("subprocess.Popen", return_value=safe_proc) as mock_popen:
+            out = tool.execute(command=command, interactive=False)
+            out_pty = tool.execute(command=command, interactive=True)
+        mock_popen.assert_not_called()
+
+        assert out_pty.startswith("Guidance:")
+
+        assert out.startswith("Guidance:")
+        assert "run_in_background=True" in out
+        assert expected_cleaned in out
+        assert "check_task" in out
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'echo "foo &"',
+            "echo 'bar &'",
+            "grep a file.txt && grep b file.txt",
+            "uvicorn app:app &> server.log",
+            "tmux list-sessions",
+            "screen -ls",
+            "echo nohup in middle of sentence",
+        ],
+    )
+    def test_ignores_non_backgrounding_commands(self, command):
+        from kader.tools.exec_commands import _detect_shell_backgrounding
+
+        detected, _, _ = _detect_shell_backgrounding(command)
+        assert detected is False, command
+
+    def test_disown_word_boundary_detected_only_as_word(self):
+        from kader.tools.exec_commands import _detect_shell_backgrounding
+
+        assert _detect_shell_backgrounding("sleep 5 & disown")[0] is True
+        assert _detect_shell_backgrounding("cat disowned.log")[0] is False
+
+    def test_run_in_background_bypasses_guardrail(self):
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            mock_popen.return_value = _mock_running_process()
+            tool = CommandExecutorTool()
+            out = tool.execute(
+                command="nohup uvicorn app:app &", run_in_background=True
+            )
+        assert "Background task started" in out
+        mock_popen.assert_called_once()
+
+    def test_tool_description_mentions_always_and_refusal(self):
+        desc = CommandExecutorTool().description
+        assert "ALWAYS use run_in_background=True" in desc
+        assert "nohup" in desc
+
+    def test_prompt_templates_render_guideline_only_with_execute_command(self):
+        from kader.prompts.agent_prompts import CommandAgentPrompt, ExecutorAgentPrompt
+        from kader.tools.filesys import ReadFileTool
+
+        cmd_tool = CommandExecutorTool()
+        read_tool = ReadFileTool()
+
+        ex_with = str(
+            ExecutorAgentPrompt(tools=[cmd_tool], tool_names="execute_command")
+        )
+        assert "Guidlines for Long-Running Commands" in ex_with
+        assert "run_in_background=True" in ex_with
+
+        ex_without = str(ExecutorAgentPrompt(tools=[read_tool], tool_names="read_file"))
+        assert "Guidlines for Long-Running Commands" not in ex_without
+
+        kw = dict(
+            command_name="deploy",
+            command_description="Deploy app",
+            command_content="Start the server",
+            user_task="deploy",
+        )
+        cm_with = str(
+            CommandAgentPrompt(tools=[cmd_tool], tool_names="execute_command", **kw)
+        )
+        assert "Run long-lived commands in background" in cm_with
+
+        cm_without = str(
+            CommandAgentPrompt(tools=[read_tool], tool_names="read_file", **kw)
+        )
+        assert "Run long-lived commands in background" not in cm_without

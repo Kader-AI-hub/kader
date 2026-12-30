@@ -8,6 +8,7 @@ validation to ensure commands are appropriate for the host operating system.
 
 import os
 import platform
+import re
 import subprocess
 from typing import Any, Callable
 
@@ -20,6 +21,70 @@ from .base import (
     ParameterSchema,
     ToolCategory,
 )
+
+
+def _last_unquoted_ampersand(text: str) -> int | None:
+    """Find the index of the last standalone unquoted ``&`` (ignoring ``&&``)."""
+    in_single = False
+    in_double = False
+    escaped = False
+    last: int | None = None
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if ch == "&" and not in_single and not in_double:
+            prev_amp = i > 0 and text[i - 1] == "&"
+            next_amp = i + 1 < len(text) and text[i + 1] == "&"
+            if not prev_amp and not next_amp:
+                last = i
+    return last
+
+
+def _detect_shell_backgrounding(command: str) -> tuple[bool, str, str]:
+    """Detect shell daemonization idioms in a foreground command.
+
+    Returns (detected, human-readable reason, suggested cleaned command).
+    """
+    stripped = command.strip()
+    reason = ""
+    first = stripped.split()[0].lower() if stripped.split() else ""
+
+    if first in ("nohup", "setsid"):
+        reason = f"leading '{first}'"
+    elif re.search(r"\bdisown\b", stripped):
+        reason = "'disown'"
+    elif re.search(r"\btmux\s+new(?:-session)?\b", stripped):
+        reason = "tmux session command"
+    elif re.search(r"\bscreen\s+-\S*[dD][mM]\S*", stripped):
+        reason = "screen detach command"
+
+    # Clean suggestion: strip leading nohup/setsid and trailing unquoted '&'
+    cleaned = stripped
+    if first in ("nohup", "setsid"):
+        cleaned = cleaned[len(first) :].lstrip()
+
+    amp_idx = _last_unquoted_ampersand(cleaned)
+    has_trailing_amp = amp_idx is not None and cleaned[amp_idx + 1 :].strip() == ""
+    if not reason and has_trailing_amp:
+        reason = "trailing '&'"
+
+    if not reason:
+        return False, "", stripped
+
+    if has_trailing_amp:
+        cleaned = cleaned[:amp_idx].rstrip()
+
+    return True, reason, cleaned
 
 
 def _get_pty_module():
@@ -73,11 +138,13 @@ class CommandExecutorTool(BaseTool[str]):
             description=(
                 "Execute a command line operation on the host system. "
                 "Automatically validates commands against the host operating system. "
-                "Supports interactive commands that require user input and "
-                "background execution for long-running tasks (run_in_background=True "
-                "plus check_task to poll). To stop a background task early, run "
-                "`kill -- -<pid>` (or `kill -9 -- -<pid>` to force) with the "
-                "returned PID/pgid."
+                "Supports interactive commands that require user input. "
+                "For long-running commands (servers like FastAPI/uvicorn, watchers, "
+                "test suites), ALWAYS use run_in_background=True plus check_task "
+                "instead of shell backgrounding (nohup, trailing '&', disown, tmux, "
+                "screen) -- shell backgrounding is untracked and is refused with "
+                "guidance. To stop a background task early, run `kill -- -<pid>` "
+                "(or `kill -9 -- -<pid>` to force) with the returned PID/pgid."
             ),
             parameters=[
                 ParameterSchema(
@@ -111,10 +178,12 @@ class CommandExecutorTool(BaseTool[str]):
                     description=(
                         "Run detached in the background and return immediately "
                         "with a task ID, PID, and log path instead of blocking "
-                        "(default False). Output is appended to the log file; "
-                        "PTY/interactive mode is bypassed. Supported on Linux "
-                        "and macOS only. Poll with check_task; stop early with "
-                        "`kill -- -<pid>`."
+                        "(default False). Use this instead of shell backgrounding "
+                        "tricks like nohup, trailing '&', disown, tmux, or screen. "
+                        "Output is appended to the log file; PTY/interactive "
+                        "mode is bypassed. Supported on Linux and macOS only. "
+                        "Poll with check_task, list with list_tasks; stop early "
+                        "with `kill -- -<pid>`."
                     ),
                     required=False,
                     default=False,
@@ -538,6 +607,21 @@ class CommandExecutorTool(BaseTool[str]):
 
         if run_in_background:
             return self._execute_in_background(command, kwargs.get("timeout"))
+
+        has_bg_idiom, bg_reason, cleaned_command = _detect_shell_backgrounding(command)
+        if has_bg_idiom:
+            return (
+                f"Guidance: shell backgrounding detected ({bg_reason}) in a "
+                "foreground command. Untracked background processes cannot be "
+                "polled with check_task, may freeze the turn (pipe held open), "
+                "and are not reaped on session exit. Re-run with background "
+                "mode instead:\n"
+                f"  execute_command(command={cleaned_command!r}, "
+                "run_in_background=True)\n"
+                "Background tasks return a task ID, PID, and log path; poll "
+                "with check_task, list with list_tasks, and stop with "
+                "`kill -- -<pid>`."
+            )
 
         use_pty = interactive
 
