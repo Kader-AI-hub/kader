@@ -111,10 +111,17 @@ def _kill_process_group(pgid: int) -> None:
 
 
 def _reap_after_lifetime(task: BackgroundTask) -> None:
-    """Daemon loop enforcing a background task's max lifetime."""
+    """Daemon watchdog enforcing max lifetime and cleaning leftover children.
+
+    A background command can background inner processes (``sleep 303 & echo
+    done``) and exit while its children keep running. As soon as the shell
+    leader exits we terminate its process group immediately, rather than
+    killing a stale pgid much later (PID reuse risk).
+    """
     deadline = time.monotonic() + task.max_lifetime
     while True:
         if task.process.poll() is not None:
+            _kill_process_group(task.pid)
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -123,6 +130,19 @@ def _reap_after_lifetime(task: BackgroundTask) -> None:
 
     if task.process.poll() is None:
         _kill_process_group(task.pid)
+
+
+def _format_exit_code(returncode: int) -> str:
+    """Render an exit code in POSIX shell convention (128+n for signals)."""
+    if returncode is not None and returncode < 0:
+        sig = -returncode
+        code = 128 + sig
+        try:
+            signame = signal.Signals(sig).name
+        except ValueError:
+            signame = f"signal {sig}"
+        return f"{code} ({signame})"
+    return str(returncode)
 
 
 def start_background_task(
@@ -326,7 +346,8 @@ class CheckTaskTool(BaseTool[str]):
             parts.append(f"Status: running\nTask ID: {task.task_id}")
         else:
             parts.append(
-                f"Status: exited\nTask ID: {task.task_id}\nExit code: {returncode}"
+                f"Status: exited\nTask ID: {task.task_id}\n"
+                f"Exit code: {_format_exit_code(returncode)}"
             )
 
         parts.append(f"PID: {task.pid}")
@@ -376,7 +397,11 @@ class ListTasksTool(BaseTool[str]):
         lines = [f"Background tasks (session '{bucket}'):"]
         for task in tasks:
             returncode = task.process.poll()
-            status = "running" if returncode is None else f"exited (code {returncode})"
+            status = (
+                "running"
+                if returncode is None
+                else f"exited (code {_format_exit_code(returncode)})"
+            )
             short_cmd = " ".join(task.command.split())
             if len(short_cmd) > 80:
                 short_cmd = short_cmd[:77] + "..."

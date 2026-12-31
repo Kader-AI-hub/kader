@@ -39,13 +39,23 @@ def clean_task_registry():
                     task.process.poll.return_value = 0
     bt._reset_tasks_for_tests()
 
-    # Reset shared cached-registry tool session state to avoid cross-test leaks
-    from kader.tools import get_cached_default_registry
+    # Reset tool session state on a fresh default registry (never touching the
+    # global cached registry, which other tests may have populated with mocks).
+    for tool in get_default_registry().tools:
+        tool.set_session_id(None)
 
-    for name in ("execute_command", "check_task", "list_tasks"):
-        cached_tool = get_cached_default_registry().get(name)
-        if cached_tool is not None:
-            cached_tool.set_session_id(None)
+
+@pytest.fixture
+def real_default_registry():
+    """Give sub-agent tests a fresh default registry immune to cache mocks.
+
+    Other tests patch get_default_registry and can cold-populate the global
+    _cached_default_registry with a MagicMock. Patching the name on
+    kader.tools.agent keeps these tests deterministic regardless of test order.
+    """
+    fresh = get_default_registry()
+    with patch("kader.tools.agent.get_cached_default_registry", return_value=fresh):
+        yield fresh
 
 
 def _mock_running_process(pid: int = 4242) -> Mock:
@@ -285,15 +295,23 @@ class TestReaper:
         mock_killpg.assert_called_with(555, signal.SIGKILL)
 
     @posix_only
-    def test_reaper_does_not_kill_finished_process(self):
+    def test_watchdog_kills_group_when_leader_exits(self):
+        # When the leader exits we still sweep the group so inner `&` children
+        # are not left running.
         proc = Mock()
-        proc.poll.return_value = 0  # already exited
-        task = SimpleNamespace(pid=555, process=proc, max_lifetime=0.01)
+        proc.poll.return_value = 0
+        task = SimpleNamespace(pid=555, process=proc, max_lifetime=100)
 
         with patch("os.killpg") as mock_killpg:
             bt._reap_after_lifetime(task)
 
-        mock_killpg.assert_not_called()
+        mock_killpg.assert_called_once_with(555, signal.SIGKILL)
+
+    def test_format_exit_code_shell_convention(self):
+        assert bt._format_exit_code(0) == "0"
+        assert bt._format_exit_code(137) == "137"
+        assert bt._format_exit_code(-15) == "143 (SIGTERM)"
+        assert bt._format_exit_code(-9) == "137 (SIGKILL)"
 
     @patch("platform.system", return_value="Linux")
     @patch("subprocess.Popen")
@@ -312,6 +330,7 @@ class TestReaper:
         assert "Max lifetime: 120 seconds" in explicit_out
 
 
+@pytest.mark.usefixtures("real_default_registry")
 class TestAgentAndSubagentToolGranting:
     def test_default_and_unrestricted_subagent_have_check_task(self):
         from kader.tools.agent import AgentTool
@@ -577,7 +596,7 @@ class TestPosixShellKillIntegration:
                 time.sleep(0.1)
 
             assert "Status: exited" in exited_out
-            assert "Exit code:" in exited_out
+            assert "Exit code: 143 (SIGTERM)" in exited_out
         finally:
             try:
                 os.killpg(pid, signal.SIGKILL)
@@ -769,6 +788,10 @@ class TestBackgroundGuidanceGuardrail:
             "echo 'bar &'",
             "grep a file.txt && grep b file.txt",
             "uvicorn app:app &> server.log",
+            "grep disown notes.txt",
+            "grep nohup notes.txt",
+            "echo 'tmux new'",
+            'echo "screen -dmS dev"',
             "tmux list-sessions",
             "screen -ls",
             "echo nohup in middle of sentence",
@@ -835,3 +858,59 @@ class TestBackgroundGuidanceGuardrail:
             CommandAgentPrompt(tools=[read_tool], tool_names="read_file", **kw)
         )
         assert "Run long-lived commands in background" not in cm_without
+
+
+@posix_only
+class TestReviewRegressionsPosix:
+    def test_inner_ampersand_children_killed_when_shell_exits(self, mock_kader_home):
+        # Review finding #2: `sleep 300 & echo started` must not leave sleep behind
+        out = CommandExecutorTool().execute(
+            command="sleep 300 & echo started", run_in_background=True
+        )
+        assert "Background task started" in out, out
+        pgid = int(re.search(r"PID: (\d+)", out).group(1))
+        task_id = re.search(r"Task ID: (\w+)", out).group(1)
+
+        # Watchdog polls every 2s; allow up to 8s for group sweep
+        try:
+            for _ in range(80):
+                # Check for non-zombie processes in the group
+                ps = subprocess.run(
+                    ["ps", "--no-headers", "-o", "stat=", "-g", str(pgid)],
+                    capture_output=True,
+                    text=True,
+                )
+                live = [
+                    line.strip()
+                    for line in ps.stdout.splitlines()
+                    if line.strip() and not line.strip().startswith("Z")
+                ]
+                if not live:
+                    break
+                time.sleep(0.1)
+            else:
+                pytest.fail(f"Group {pgid} still has live processes after leader exit")
+
+            status = CheckTaskTool().execute(task_id=task_id)
+            assert "Status: exited" in status
+        finally:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def test_guardrail_false_positives_actually_execute(self, mock_kader_home):
+        # Review finding #3: harmless commands mentioning keywords are not refused
+        tool = CommandExecutorTool()
+        notes = mock_kader_home / "notes.txt"
+        notes.write_text("hello disown world\n", encoding="utf-8")
+
+        out1 = tool.execute(command=f"grep disown {notes}", interactive=False)
+        assert out1.startswith("Command executed successfully")
+        out2 = tool.execute(command="echo 'tmux new'", interactive=False)
+        assert out2.startswith("Command executed successfully")
+
+    def test_guardrail_segment_start_still_detected(self):
+        from kader.tools.exec_commands import _detect_shell_backgrounding
+
+        assert _detect_shell_backgrounding("echo hi; nohup sleep 10 &")[0] is True

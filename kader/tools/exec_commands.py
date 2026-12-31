@@ -50,22 +50,56 @@ def _last_unquoted_ampersand(text: str) -> int | None:
     return last
 
 
+def _strip_quoted_spans(text: str) -> str:
+    """Replace quoted text and backslash-escaped characters with spaces."""
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+            out.append(" ")
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            out.append(" ")
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            out.append(" ")
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(" ")
+            continue
+        out.append(" " if (in_single or in_double) else ch)
+    return "".join(out)
+
+
 def _detect_shell_backgrounding(command: str) -> tuple[bool, str, str]:
     """Detect shell daemonization idioms in a foreground command.
+
+    Only command-position tokens (start of command or after ;, &, |, newline)
+    and unquoted trailing '&' are matched, so arguments like `grep disown f`
+    or quoted text like `echo 'tmux new'` are not flagged.
 
     Returns (detected, human-readable reason, suggested cleaned command).
     """
     stripped = command.strip()
+    unquoted = _strip_quoted_spans(stripped)
+    start_of_segment = r"(?:^|[\n;&|])\s*"
     reason = ""
     first = stripped.split()[0].lower() if stripped.split() else ""
 
-    if first in ("nohup", "setsid"):
-        reason = f"leading '{first}'"
-    elif re.search(r"\bdisown\b", stripped):
+    m = re.search(start_of_segment + r"(nohup|setsid)\b", unquoted)
+    if m:
+        reason = f"'{m.group(1)}'"
+    elif re.search(start_of_segment + r"disown\b", unquoted):
         reason = "'disown'"
-    elif re.search(r"\btmux\s+new(?:-session)?\b", stripped):
+    elif re.search(start_of_segment + r"tmux\s+new(?:-session)?\b", unquoted):
         reason = "tmux session command"
-    elif re.search(r"\bscreen\s+-\S*[dD][mM]\S*", stripped):
+    elif re.search(start_of_segment + r"screen\s+-\S*[dD][mM]\S*", unquoted):
         reason = "screen detach command"
 
     # Clean suggestion: strip leading nohup/setsid and trailing unquoted '&'
