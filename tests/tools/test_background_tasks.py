@@ -21,6 +21,11 @@ from kader.tools import (
 )
 from kader.tools import background_tasks as bt
 
+# Needs /bin/bash or process groups, which Windows does not have
+posix_only = pytest.mark.skipif(
+    platform.system() == "Windows", reason="POSIX-only test"
+)
+
 
 @pytest.fixture(autouse=True)
 def clean_task_registry():
@@ -114,6 +119,7 @@ class TestBackgroundSpawn:
         assert hasattr(kwargs["stdout"], "name")
         assert kwargs["stdout"].name.endswith(".log")
 
+    @posix_only
     def test_stdout_and_stderr_append_to_log_file(self, mock_kader_home):
         tool = CommandExecutorTool()
         tool.set_session_id("sess-log")
@@ -171,6 +177,7 @@ class TestBackgroundSpawn:
         mock_loop.assert_not_called()
         assert "Background task started" in result
 
+    @posix_only
     def test_no_session_id_uses_standalone_bucket(self):
         task = bt.start_background_task("sleep 1", "/bin/bash", None, max_lifetime=60)
         assert task.session_id == "standalone"
@@ -257,6 +264,7 @@ class TestCheckTask:
 
 
 class TestReaper:
+    @posix_only
     def test_reaper_kills_group_when_lifetime_exceeded(self):
         proc = Mock()
         proc.poll.return_value = None
@@ -276,6 +284,7 @@ class TestReaper:
 
         mock_killpg.assert_called_with(555, signal.SIGKILL)
 
+    @posix_only
     def test_reaper_does_not_kill_finished_process(self):
         proc = Mock()
         proc.poll.return_value = 0  # already exited
@@ -524,13 +533,12 @@ class TestAgentAndSubagentToolGranting:
             out = registry.get("execute_command").execute(
                 command="sleep 5", run_in_background=True
             )
+        out = out.replace("\\", "/")  # Windows paths
         assert "/sessions/sess-xyz/tasks/" in out
         assert "/standalone/tasks/" not in out
 
 
-@pytest.mark.skipif(
-    platform.system() == "Windows", reason="POSIX-only integration test"
-)
+@posix_only
 class TestPosixShellKillIntegration:
     def test_spawn_log_and_kill_via_shell_command(self, mock_kader_home):
         cmd = CommandExecutorTool()
@@ -589,6 +597,7 @@ class TestListTasks:
         out = ListTasksTool().execute()
         assert "No background tasks found" in out
 
+    @posix_only
     def test_lists_running_and_exited_tasks_and_session_scope(self, mock_kader_home):
         t1 = bt.start_background_task("sleep 10", "/bin/bash", "sess-lt")
         t2 = bt.start_background_task("false", "/bin/bash", "sess-lt")
@@ -619,6 +628,7 @@ class TestListTasks:
 
 
 class TestReaping:
+    @posix_only
     def test_reaps_only_running_tasks_across_all_buckets(self):
         running_1 = SimpleNamespace(pid=101, process=Mock(poll=Mock(return_value=None)))
         running_2 = SimpleNamespace(pid=102, process=Mock(poll=Mock(return_value=None)))
@@ -634,6 +644,7 @@ class TestReaping:
         killed_pgids = {call.args[0] for call in mock_killpg.call_args_list}
         assert killed_pgids == {101, 102}
 
+    @posix_only
     def test_atexit_registered_once_across_spawns(self):
         with (
             patch.object(bt, "_ATEXIT_REGISTERED", False),
@@ -692,9 +703,7 @@ class TestReaping:
         assert not quiet_self.console.print.called
 
 
-@pytest.mark.skipif(
-    platform.system() == "Windows", reason="POSIX-only integration test"
-)
+@posix_only
 class TestPosixReapIntegration:
     def test_real_background_task_killed_by_reaper(self, mock_kader_home):
         cmd = CommandExecutorTool()

@@ -98,10 +98,11 @@ def _task_log_path(session_id: str, task_id: str) -> Path:
     return log_dir / f"{task_id}.log"
 
 
-def _kill_process_group(pgid: int, sig: int = signal.SIGKILL) -> None:
+def _kill_process_group(pgid: int) -> None:
     """Best-effort SIGKILL of a POSIX process group (pgid == leader pid)."""
     try:
-        os.killpg(pgid, sig)
+        # Looked up here, not at import time: Windows has no SIGKILL.
+        os.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
     except Exception:
