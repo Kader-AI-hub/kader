@@ -178,6 +178,8 @@ class BaseAgent:
 
         # Initialize Logger if agent uses persistence (logs only if there's a session)
         self.logger_id = None
+        #: Why the last save of the conversation failed, ``None`` if it worked
+        self.save_error: Optional[str] = None
         if self.use_persistence:
             # Only create logger if we have a session_id or if the session manager will create one
             session_id_for_logger = self.session_id
@@ -279,9 +281,17 @@ class BaseAgent:
             # Convert ConversationMessage to dict (using .message property)
             messages = [msg.message for msg in self.memory.get_messages()]
             self.session_manager.save_conversation(self.session_id, messages)
-        except Exception:
-            # Log error or handle silently? Best not to crash main flow on save failure
-            pass
+            self.save_error = None
+        except Exception as exc:
+            self._report_failed_save(exc)
+
+    def _report_failed_save(self, error: Exception) -> None:
+        """Say that the conversation is not on disk, without stopping the run."""
+        self.save_error = str(error) or type(error).__name__
+        logger.warning(
+            f"Agent '{self.name}': the conversation could not be saved: "
+            f"{self.save_error}"
+        )
 
     async def _aload_session(self) -> None:
         """Load conversation history from session storage (async)."""
@@ -319,8 +329,9 @@ class BaseAgent:
             await self.session_manager.async_save_conversation(
                 self.session_id, messages
             )
-        except Exception:
-            pass
+            self.save_error = None
+        except Exception as exc:
+            self._report_failed_save(exc)
 
     @property
     def tools_map(self) -> dict[str, BaseTool]:

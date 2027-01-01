@@ -644,6 +644,11 @@ class BaseHarness:
                 usage_cost=self._workflow.planner.provider.total_cost.total_cost,
                 session_title=self._session_title,
             )
+            if save_error := getattr(self._workflow.planner, "save_error", None):
+                ui.print_raw(
+                    r"  [kader.yellow]\[!][/kader.yellow] "
+                    f"This conversation could not be saved: {save_error}"
+                )
 
         except ConnectionError as e:
             ui.stop_spinner()
