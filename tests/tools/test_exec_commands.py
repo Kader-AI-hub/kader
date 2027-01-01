@@ -4,6 +4,7 @@ Unit tests for the command execution tools functionality.
 
 import subprocess
 import sys
+import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -129,6 +130,7 @@ class TestCommandExecutorTool:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             shell=True,
             executable="/bin/bash",
         )
@@ -158,6 +160,7 @@ class TestCommandExecutorTool:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             shell=True,
         )
 
@@ -385,3 +388,48 @@ class TestCommandExecutorTool:
 
         assert returncode == 0
         assert "Fallback output" in output
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX shell commands")
+class TestRealCommands:
+    """Commands that really run, with and without a PTY."""
+
+    @pytest.mark.parametrize("interactive", [True, False])
+    @pytest.mark.parametrize("command", ["sleep 6", "echo started; sleep 6"])
+    def test_timeout_stops_a_command_that_goes_silent(self, interactive, command):
+        """No output must not hold back the timeout."""
+        started = time.monotonic()
+
+        result = CommandExecutorTool().execute(
+            command=command, timeout=1, interactive=interactive
+        )
+
+        assert result == "Command timed out after 1 seconds"
+        assert time.monotonic() - started < 4
+
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_output_is_streamed_and_returned(self, interactive):
+        """Every line reaches the callback, in order, and the exit code counts."""
+        lines = []
+
+        result = CommandExecutorTool().execute(
+            command="echo one; echo two >&2; exit 3",
+            timeout=10,
+            interactive=interactive,
+            output_callback=lines.append,
+        )
+
+        assert lines == ["one\n", "two\n"]
+        assert result == "Command failed with exit code 3:\none\ntwo"
+
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_a_byte_that_is_not_text_does_not_lose_the_output(self, interactive):
+        """What comes after it is still returned."""
+        result = CommandExecutorTool().execute(
+            command=r"printf 'one\n\377\n'; echo end",
+            timeout=10,
+            interactive=interactive,
+        )
+
+        assert result.startswith("Command executed successfully:\none\n")
+        assert result.endswith("end")
