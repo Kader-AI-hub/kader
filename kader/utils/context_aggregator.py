@@ -35,6 +35,13 @@ Focus on high-level outcomes, not individual steps. For example:
 Do NOT list every single action (like reading files, running commands, etc.).
 Only mention the meaningful outcomes and key decisions.
 
+## Tried And Did Not Work
+Keep every failed attempt from all sub-agents, with what happened.
+The next agent reads this so that it does not repeat them.
+
+## Still Open
+What still fails, or was not checked. Leave out what a later sub-agent finished.
+
 If a section has no relevant content, write "None" under that section.
 
 IMPORTANT: Remove duplicates and merge similar items. Keep the summary organized and clean.

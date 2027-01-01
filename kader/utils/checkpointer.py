@@ -44,6 +44,14 @@ Focus on high-level outcomes, not individual steps. For example:
 Do NOT list every single action (like reading files, running commands, etc.).
 Only mention the meaningful outcomes and key decisions.
 
+## Tried And Did Not Work
+For each attempt that failed: what was tried, and what happened.
+The next agent reads this so that it does not repeat them.
+
+## Still Open
+What still fails, or was not checked, at the end. Do not describe it as resolved.
+When you update an existing checkpoint, remove what has been solved since.
+
 If a section has no relevant content, write "None" under that section.
 """
 
