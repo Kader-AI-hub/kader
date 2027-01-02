@@ -170,7 +170,7 @@ class TestBackgroundSpawn:
             expected_flags = bg._CREATE_NO_WINDOW | bg._CREATE_NEW_PROCESS_GROUP
             assert kwargs["creationflags"] == expected_flags
             assert "start_new_session" not in kwargs
-            assert kwargs["executable"] == "cmd.exe"
+            assert "executable" not in kwargs  # uses %COMSPEC%
 
             task = bt.find_background_task(
                 re.search(r"Task ID: (\w+)", result).group(1), None
@@ -769,6 +769,7 @@ class TestPosixReapIntegration:
 
 
 class TestBackgroundGuidanceGuardrail:
+    @posix_only
     @pytest.mark.parametrize(
         "command,expected_cleaned",
         [

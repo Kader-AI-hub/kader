@@ -261,15 +261,31 @@ def _reap_after_lifetime(task: BackgroundTask) -> None:
         _kill_task_tree(task)
 
 
+_POSIX_SIGNAL_NAMES = {
+    9: "SIGKILL",
+    15: "SIGTERM",
+    2: "SIGINT",
+    3: "SIGQUIT",
+    11: "SIGSEGV",
+    13: "SIGPIPE",
+}
+
+
 def _format_exit_code(returncode: int) -> str:
-    """Render an exit code in POSIX shell convention (128+n for signals)."""
+    """Render an exit code in POSIX shell convention (128+n for signals).
+
+    Uses explicit POSIX signal names so the output is identical regardless of
+    the host's ``signal.Signals`` enum (Windows lacks SIGKILL, for example).
+    """
     if returncode is not None and returncode < 0:
         sig = -returncode
         code = 128 + sig
-        try:
-            signame = signal.Signals(sig).name
-        except ValueError:
-            signame = f"signal {sig}"
+        signame = _POSIX_SIGNAL_NAMES.get(sig)
+        if signame is None:
+            try:
+                signame = signal.Signals(sig).name
+            except ValueError:
+                signame = f"signal {sig}"
         return f"{code} ({signame})"
     return str(returncode)
 
@@ -302,10 +318,11 @@ def start_background_task(
     log_path = _task_log_path(bucket, task_id)
     with open(log_path, "ab") as log_file:
         if is_windows:
+            # Omit executable so subprocess uses the full %COMSPEC% path
+            # (bare "cmd.exe" as lpApplicationName fails with WinError 2).
             process = subprocess.Popen(
                 command,
                 shell=True,
-                executable=shell,
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
