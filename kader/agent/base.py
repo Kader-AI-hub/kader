@@ -34,6 +34,10 @@ from kader.providers.base import (
 from kader.providers.google import GoogleProvider
 from kader.providers.ollama import OllamaProvider
 from kader.tools import BaseTool, ToolRegistry, ToolResult
+from kader.tools.background_tasks import (
+    companion_tool_names,
+    ensure_background_companions,
+)
 from kader.tools.skills import SkillLoader
 
 from .logger import agent_logger
@@ -209,6 +213,9 @@ class BaseAgent:
             elif isinstance(tools, list):
                 for tool in tools:
                     self._tool_registry.register(tool)
+        # Background-task tools (check_task) are part of the execute_command
+        # capability: an agent granted execute_command inherits them by default.
+        ensure_background_companions(self._tool_registry)
 
         # Initialize Skills
         self._skill_loader = SkillLoader(skills_dirs)
@@ -1763,7 +1770,7 @@ class BaseAgent:
                 pass
 
         if tool_names and registry:
-            for t_name in tool_names:
+            for t_name in companion_tool_names(list(tool_names)):
                 t = registry.get(t_name)
                 if t:
                     tools.append(t)

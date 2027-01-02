@@ -8,14 +8,117 @@ validation to ensure commands are appropriate for the host operating system.
 
 import os
 import platform
+import re
 import subprocess
 from typing import Any, Callable
 
+from .background_tasks import (
+    DEFAULT_BACKGROUND_LIFETIME,
+    start_background_task,
+)
 from .base import (
     BaseTool,
     ParameterSchema,
     ToolCategory,
 )
+
+
+def _last_unquoted_ampersand(text: str) -> int | None:
+    """Find the index of the last standalone unquoted ``&`` (ignoring ``&&``)."""
+    in_single = False
+    in_double = False
+    escaped = False
+    last: int | None = None
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if ch == "&" and not in_single and not in_double:
+            prev_amp = i > 0 and text[i - 1] == "&"
+            next_amp = i + 1 < len(text) and text[i + 1] == "&"
+            if not prev_amp and not next_amp:
+                last = i
+    return last
+
+
+def _strip_quoted_spans(text: str) -> str:
+    """Replace quoted text and backslash-escaped characters with spaces."""
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+            out.append(" ")
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            out.append(" ")
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            out.append(" ")
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(" ")
+            continue
+        out.append(" " if (in_single or in_double) else ch)
+    return "".join(out)
+
+
+def _detect_shell_backgrounding(command: str) -> tuple[bool, str, str]:
+    """Detect shell daemonization idioms in a foreground command.
+
+    Only command-position tokens (start of command or after ;, &, |, newline)
+    and unquoted trailing '&' are matched, so arguments like `grep disown f`
+    or quoted text like `echo 'tmux new'` are not flagged.
+
+    Returns (detected, human-readable reason, suggested cleaned command).
+    """
+    stripped = command.strip()
+    unquoted = _strip_quoted_spans(stripped)
+    start_of_segment = r"(?:^|[\n;&|])\s*"
+    reason = ""
+    first = stripped.split()[0].lower() if stripped.split() else ""
+
+    m = re.search(start_of_segment + r"(nohup|setsid)\b", unquoted)
+    if m:
+        reason = f"'{m.group(1)}'"
+    elif re.search(start_of_segment + r"disown\b", unquoted):
+        reason = "'disown'"
+    elif re.search(start_of_segment + r"tmux\s+new(?:-session)?\b", unquoted):
+        reason = "tmux session command"
+    elif re.search(start_of_segment + r"screen\s+-\S*[dD][mM]\S*", unquoted):
+        reason = "screen detach command"
+
+    # Clean suggestion: strip leading nohup/setsid and trailing unquoted '&'
+    cleaned = stripped
+    if first in ("nohup", "setsid"):
+        cleaned = cleaned[len(first) :].lstrip()
+
+    amp_idx = _last_unquoted_ampersand(cleaned)
+    has_trailing_amp = amp_idx is not None and cleaned[amp_idx + 1 :].strip() == ""
+    if not reason and has_trailing_amp:
+        reason = "trailing '&'"
+
+    if not reason:
+        return False, "", stripped
+
+    if has_trailing_amp:
+        cleaned = cleaned[:amp_idx].rstrip()
+
+    return True, reason, cleaned
 
 
 def _get_pty_module():
@@ -69,7 +172,13 @@ class CommandExecutorTool(BaseTool[str]):
             description=(
                 "Execute a command line operation on the host system. "
                 "Automatically validates commands against the host operating system. "
-                "Supports interactive commands that require user input."
+                "Supports interactive commands that require user input. "
+                "For long-running commands (servers like FastAPI/uvicorn, watchers, "
+                "test suites), ALWAYS use run_in_background=True plus check_task "
+                "instead of shell backgrounding (nohup, trailing '&', disown, tmux, "
+                "screen) -- shell backgrounding is untracked and is refused with "
+                "guidance. To stop a background task early, run `kill -- -<pid>` "
+                "(or `kill -9 -- -<pid>` to force) with the returned PID/pgid."
             ),
             parameters=[
                 ParameterSchema(
@@ -80,7 +189,11 @@ class CommandExecutorTool(BaseTool[str]):
                 ParameterSchema(
                     name="timeout",
                     type="integer",
-                    description="Timeout for the command in seconds (default 60)",
+                    description=(
+                        "Timeout for foreground commands in seconds (default 60). "
+                        "For run_in_background=True, used as max lifetime only "
+                        "when explicitly passed (otherwise defaults to 3600s)."
+                    ),
                     required=False,
                     default=60,
                     minimum=1,
@@ -92,6 +205,22 @@ class CommandExecutorTool(BaseTool[str]):
                     description="Run command in interactive mode with PTY (default True)",
                     required=False,
                     default=True,
+                ),
+                ParameterSchema(
+                    name="run_in_background",
+                    type="boolean",
+                    description=(
+                        "Run detached in the background and return immediately "
+                        "with a task ID, PID, and log path instead of blocking "
+                        "(default False). Use this instead of shell backgrounding "
+                        "tricks like nohup, trailing '&', disown, tmux, or screen. "
+                        "Output is appended to the log file; PTY/interactive "
+                        "mode is bypassed. Supported on Linux and macOS only. "
+                        "Poll with check_task, list with list_tasks; stop early "
+                        "with `kill -- -<pid>`."
+                    ),
+                    required=False,
+                    default=False,
                 ),
             ],
             category=ToolCategory.UTILITY,
@@ -437,6 +566,47 @@ class CommandExecutorTool(BaseTool[str]):
 
         return process.returncode, "".join(captured_output).strip()
 
+    def _execute_in_background(self, command: str, timeout: Any) -> str:
+        """Spawn a command detached in a new session/process group."""
+        if platform.system().lower() == "windows":
+            return (
+                "Execution Error: run_in_background is not supported on "
+                "Windows yet. Run the command in foreground instead."
+            )
+
+        if timeout is None:
+            max_lifetime = float(DEFAULT_BACKGROUND_LIFETIME)
+        else:
+            try:
+                max_lifetime = float(timeout)
+            except (TypeError, ValueError):
+                return f"Error: Invalid timeout '{timeout}' for background task"
+            if max_lifetime <= 0:
+                return "Error: timeout must be positive for background tasks"
+
+        try:
+            task = start_background_task(
+                command=command,
+                shell=self._shell,
+                session_id=self._session_id,
+                max_lifetime=max_lifetime,
+            )
+        except Exception as e:
+            return f"Execution Error: {str(e)}"
+
+        lifetime_str = int(max_lifetime) if max_lifetime.is_integer() else max_lifetime
+        return (
+            f"Background task started (task_id: {task.task_id})\n"
+            f"Task ID: {task.task_id}\n"
+            f"PID: {task.pid}\n"
+            f"Log file: {task.log_path}\n"
+            f"Max lifetime: {lifetime_str} seconds\n\n"
+            "The command is running detached; this turn was not blocked. "
+            f'Poll status and output with check_task(task_id="{task.task_id}").\n'
+            f"To stop it early, run: kill -- -{task.pid} "
+            f"(or kill -9 -- -{task.pid} to force)."
+        )
+
     def execute(self, **kwargs: Any) -> str:
         """
         Execute a command on the host system.
@@ -444,8 +614,10 @@ class CommandExecutorTool(BaseTool[str]):
         Args:
             **kwargs: Tool arguments:
                 command: The command to execute (required)
-                timeout: Timeout in seconds (default 60)
+                timeout: Timeout in seconds (default 60; background max
+                    lifetime when explicitly passed)
                 interactive: Run with PTY (default True)
+                run_in_background: Spawn detached and return task ID + log path
                 output_callback: Callback for streaming output
                 input_callback: Callback for user input
 
@@ -455,6 +627,7 @@ class CommandExecutorTool(BaseTool[str]):
         command = kwargs.get("command", "")
         timeout = kwargs.get("timeout", 60)
         interactive = kwargs.get("interactive", True)
+        run_in_background = kwargs.get("run_in_background", False)
 
         output_callback = kwargs.get("output_callback") or type(self)._output_callback
         input_callback = kwargs.get("input_callback") or type(self)._input_callback
@@ -465,6 +638,24 @@ class CommandExecutorTool(BaseTool[str]):
         is_valid, reason = self._is_command_valid_for_os(command)
         if not is_valid:
             return f"Validation Error: {reason}"
+
+        if run_in_background:
+            return self._execute_in_background(command, kwargs.get("timeout"))
+
+        has_bg_idiom, bg_reason, cleaned_command = _detect_shell_backgrounding(command)
+        if has_bg_idiom:
+            return (
+                f"Guidance: shell backgrounding detected ({bg_reason}) in a "
+                "foreground command. Untracked background processes cannot be "
+                "polled with check_task, may freeze the turn (pipe held open), "
+                "and are not reaped on session exit. Re-run with background "
+                "mode instead:\n"
+                f"  execute_command(command={cleaned_command!r}, "
+                "run_in_background=True)\n"
+                "Background tasks return a task ID, PID, and log path; poll "
+                "with check_task, list with list_tasks, and stop with "
+                "`kill -- -<pid>`."
+            )
 
         use_pty = interactive
 
@@ -525,6 +716,10 @@ class CommandExecutorTool(BaseTool[str]):
             Command execution output as string
         """
         import asyncio
+
+        # Background spawns return immediately and bypass the thread pool.
+        if kwargs.get("run_in_background", False):
+            return self.execute(**kwargs)
 
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(None, lambda: self.execute(**kwargs))

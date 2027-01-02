@@ -13,6 +13,7 @@ from kader.tools.exec_commands import (
 
 from .agent import AgentTool
 from .ask_user import AskUserTool
+from .background_tasks import CheckTaskTool, ListTasksTool
 from .base import (
     # Core classes
     BaseTool,
@@ -79,6 +80,8 @@ def get_default_registry(
 
     # 2. Command Execution
     registry.register(CommandExecutorTool())
+    registry.register(CheckTaskTool())
+    registry.register(ListTasksTool())
 
     # 3. Web Tools
     # Note: These might fail if ollama is missing, so we wrap safely
@@ -153,6 +156,8 @@ __all__ = [
     "WebFetchTool",
     # Command Execution Tool
     "CommandExecutorTool",
+    "CheckTaskTool",
+    "ListTasksTool",
     # Todo Tool
     "TodoTool",
     # Skills Tool

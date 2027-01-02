@@ -13,6 +13,8 @@ from kader.tools import (
     GlobTool,
     GrepTool,
     CommandExecutorTool,
+    CheckTaskTool,
+    ListTasksTool,
     WebSearchTool,
     WebFetchTool,
     AgentTool,
@@ -87,6 +89,138 @@ cmd_tool = CommandExecutorTool()
 result = cmd_tool.execute(command="ls -la")
 result = cmd_tool.execute(command="python -c 'print(1 + 1)'")
 ```
+
+#### Background execution (`run_in_background`)
+
+For long-running commands (dev servers, builds, test suites), pass
+`run_in_background=True` to start the command detached and return **immediately**
+without blocking the turn:
+
+```python
+cmd_tool = CommandExecutorTool()
+
+out = cmd_tool.execute(
+    command="uvicorn app:app --port 8000",
+    run_in_background=True,
+)
+# Returns: task_id, pid, log file path, and max lifetime.
+```
+
+- **Process group**: spawned with `start_new_session=True` in its own session and
+  process group, so it survives the turn and can be killed as a whole group.
+  `interactive` / PTY is bypassed entirely — stdout and stderr are appended to
+  `~/.kader/memory/sessions/<session_id>/tasks/<task_id>.log` (or `.../standalone/tasks/`
+  when no session ID is set).
+- **Platform support**: Linux and macOS. On Windows, `run_in_background=True`
+  returns a clear error (`not supported on Windows yet`).
+- **Max lifetime (watchdog)**: background tasks do not use the foreground 60s
+  timeout. A background watchdog terminates the process group after **3600s by
+  default**; pass `timeout` explicitly (e.g. `timeout=120`) to override the
+  max lifetime for that task. When the command's shell leader **exits**, any
+  remaining processes in its group are terminated immediately (so inner
+  backgrounding like `sleep 303 & echo started` cannot leave stragglers).
+  Put the long-running process itself in `command`, not a wrapper that
+  backgrounds it and exits.
+- **Stopping a task early**: there is no separate kill tool. Use the returned
+  PID/pgid with `execute_command`:
+
+  ```
+  kill -- -<pid>       # graceful (SIGTERM)
+  kill -9 -- -<pid>    # force (SIGKILL)
+  ```
+
+- **Log files**: log files are not rotated in v1. Poll them with `check_task`
+  rather than reading the whole file.
+
+#### Guidance & guardrail against shell backgrounding
+
+Models often default to `nohup ... &` (or trailing `&`, `disown`, `tmux`,
+`screen`) to start a dev server. That is untracked, can freeze a foreground PTY
+turn (the backgrounded child keeps the pipe open), and leaves orphaned servers
+running after the session ends.
+
+- **Prompting**: both the `execute_command` and `run_in_background` tool
+  descriptions explicitly instruct the agent to *always* use
+  `run_in_background=True` for long-running commands, and the executor and
+  command-agent prompt templates include a guideline when `execute_command`
+  is in their tool list.
+- **Runtime guardrail**: when `run_in_background` is not set and a strong shell
+  backgrounding signal is detected at a command/segment start (start of the
+  command or after `;`, `&`, `|`: `nohup`/`setsid`, `disown`, `tmux new…`,
+  `screen` detach flags), or an unquoted trailing `&` is present, `execute_command`
+  **does not execute** the command. It returns a `Guidance:` message suggesting
+  the same command with `run_in_background=True` (with the idiom stripped).
+  Matching is quote-aware: quoted text (e.g. `echo 'tmux new'`), arguments
+  (e.g. `grep disown notes.txt`), `&&`, `&>file` redirections, and `tmux`/`screen`
+  subcommands other than session creation are not flagged.
+
+### CheckTaskTool
+
+`CheckTaskTool` (`check_task`) polls a background task started with
+`execute_command(run_in_background=True)`. It runs without tool confirmation
+(`direct_execution=True`) and returns the status (`running`, or `exited` with
+its exit code), plus a bounded tail of the log (default last 50 lines, capped
+at 32 KiB read from the end of the file).
+
+```python
+from kader.tools import CheckTaskTool
+
+check_tool = CheckTaskTool()
+result = check_tool.execute(task_id="a1b2c3d4e5f6")
+result = check_tool.execute(task_id="a1b2c3d4e5f6", tail_lines=100)
+```
+
+- Only live tasks tracked in the current process are known; an unknown ID
+  returns an `Error: Unknown background task ...` message.
+- Exit codes are reported in POSIX shell convention (`128 + signal`): e.g.
+  `143 (SIGTERM)` for `kill -- -<pid>` and `137 (SIGKILL)` for `kill -9 -- -<pid>`.
+  (`list_tasks` reports the same convention.)
+- Task IDs are scoped by session ID (`set_session_id`), with a `standalone`
+  bucket fallback so main agents and their sub-agents can inspect each other's
+  unscoped tasks.
+- **Inheritance with `execute_command`**: background-task tools are part of the
+  `execute_command` capability. Any agent whose tool registry ends up with
+  `execute_command` automatically gets `check_task` and `list_tasks` by default —
+  whether granted by tool name (default registry, sub-agent `tools:` allowlists,
+  `BaseAgent.from_yaml`) or by instance (`BaseAgent(tools=[CommandExecutorTool()])`
+  or a custom `ToolRegistry` containing `CommandExecutorTool()`). This
+  inheritance is by design and has no opt-out in v1; the companion mapping lives
+  in `kader.tools.background_tasks.BACKGROUND_COMPANION_TOOLS`.
+
+### ListTasksTool
+
+`ListTasksTool` (`list_tasks`) lists the background tasks visible to the current
+session (its own session bucket plus the `standalone` fallback — the same
+visibility rule as `check_task`), including both running and exited tasks.
+Takes no parameters and runs without tool confirmation.
+
+```python
+from kader.tools import ListTasksTool
+
+list_tool = ListTasksTool()
+result = list_tool.execute()
+# Background tasks (session '<id>'):
+# - a1b2c3d4e5f6: running | PID 12345 | uvicorn app:app
+# - f6e5d4c3b2a1: exited (code 0) | PID 12340 | pytest tests/
+```
+
+#### Session-close reaping
+
+Because background tasks run in their own detached session/process group, they
+outlive individual turns — so Kader cleans them up when the host process exits:
+
+- **Interactive CLI**: `cli/app.py`'s `run()` `finally` block kills every
+  still-running background task across all session buckets and prints
+  `Stopped N background task(s) on exit.` (printed after fullscreen mode is
+  exited so the screen clear cannot wipe the message). This covers `/exit`,
+  Ctrl+C, and EOF.
+- **Other hosts (YAML harness, custom harnesses)**: an `atexit` handler is
+  registered once on the first background task spawn and performs the same
+  cleanup, printing one line to stderr if it stopped anything.
+
+Reaping terminates process groups with `SIGKILL` and never blocks or raises on
+exit. Log files and session buckets on disk are not deleted by reaping — logs
+remain under `~/.kader/memory/sessions/<session_id>/tasks/`.
 
 ## Web Tools
 

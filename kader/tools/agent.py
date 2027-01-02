@@ -379,6 +379,18 @@ class AgentTool(BaseTool[str]):
 
         return registry
 
+    def _propagate_session_to_tools(
+        self, registry: ToolRegistry, session_id: str
+    ) -> None:
+        """Propagate session ID to the worker registry's tools.
+
+        Mirrors ``BaseAgent._propagate_session_to_tools`` for sub-agent workers,
+        which are built without persistence and never call ``_load_session``.
+        """
+        for tool in registry.tools:
+            if hasattr(tool, "set_session_id"):
+                tool.set_session_id(session_id)
+
     def _build_agent(
         self,
         tools: ToolRegistry,
@@ -492,6 +504,11 @@ class AgentTool(BaseTool[str]):
 
         # Build this agent's own registry (never the shared cached one)
         tools = self._build_tool_registry()
+        # Worker agents have no session manager of their own, so forward this
+        # agent's session ID (or "standalone") to their tools. Without this,
+        # tools using session-scoped state (e.g. background task logs) would
+        # fall back to the standalone bucket even inside a real session.
+        self._propagate_session_to_tools(tools, main_session_id)
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
@@ -646,6 +663,11 @@ class AgentTool(BaseTool[str]):
 
         # Build this agent's own registry (never the shared cached one)
         tools = self._build_tool_registry()
+        # Worker agents have no session manager of their own, so forward this
+        # agent's session ID (or "standalone") to their tools. Without this,
+        # tools using session-scoped state (e.g. background task logs) would
+        # fall back to the standalone bucket even inside a real session.
+        self._propagate_session_to_tools(tools, main_session_id)
 
         # Create system prompt - use custom if provided, otherwise use default ExecutorAgentPrompt
         if self._custom_system_prompt:
@@ -781,7 +803,9 @@ class AgentTool(BaseTool[str]):
             name: Name of the subagent (used as tool name and agent identifier).
             objective: Description of what the subagent does (used as tool description).
             system_prompt: Custom system prompt for the subagent.
-            tool_names: List of tool name strings to resolve.
+            tool_names: List of tool name strings to resolve. When non-empty
+                this is a strict allowlist, except that ``execute_command``
+                also pulls in ``check_task`` for polling background tasks.
             provider: LLM provider for the subagent.
             model_name: Model name for the subagent.
             interrupt_before_tool: Whether to pause before tool execution.
@@ -809,9 +833,14 @@ class AgentTool(BaseTool[str]):
         seen: set[str] = set()
 
         if tool_names:
+            from kader.tools.background_tasks import companion_tool_names
+
             registry = get_cached_default_registry()
             extras = {t.name: t for t in (available_tools or [])}
-            for t_name in tool_names:
+            # execute_command inherits background companion tools (check_task).
+            resolved_names = companion_tool_names(list(tool_names))
+
+            for t_name in resolved_names:
                 tool = registry.get(t_name) or extras.get(t_name)
                 if tool is None:
                     logger.warning(
