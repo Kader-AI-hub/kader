@@ -7,6 +7,7 @@ import platform
 import re
 import signal
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -149,14 +150,37 @@ class TestBackgroundSpawn:
         finally:
             bt._reset_tasks_for_tests()
 
-    @patch("platform.system", return_value="Windows")
-    @patch("subprocess.Popen")
-    def test_windows_background_returns_clear_error(self, mock_popen, _mock_sys):
-        tool = CommandExecutorTool()
-        result = tool.execute(command="npm run dev", run_in_background=True)
-        assert result.startswith("Execution Error:")
-        assert "Windows" in result
-        mock_popen.assert_not_called()
+    def test_windows_background_spawns_with_job_object(self, mock_kader_home):
+        from kader.tools import background_tasks as bg
+
+        with (
+            patch("platform.system", return_value="Windows"),
+            patch("subprocess.Popen") as mock_popen,
+            patch.object(bg, "_create_job_for_process", return_value=999) as mock_job,
+        ):
+            proc = _mock_running_process(pid=555)
+            proc._handle = 1234
+            mock_popen.return_value = proc
+            tool = CommandExecutorTool()
+            result = tool.execute(command="npm run dev", run_in_background=True)
+
+            assert "Background task started" in result
+            assert "taskkill /PID 555 /T /F" in result
+            _, kwargs = mock_popen.call_args
+            expected_flags = bg._CREATE_NO_WINDOW | bg._CREATE_NEW_PROCESS_GROUP
+            assert kwargs["creationflags"] == expected_flags
+            assert "start_new_session" not in kwargs
+            assert "executable" not in kwargs  # uses %COMSPEC%
+
+            task = bt.find_background_task(
+                re.search(r"Task ID: (\w+)", result).group(1), None
+            )
+            assert task is not None and task.job_handle == 999
+            mock_job.assert_called_once()
+
+            with patch.object(bg, "_terminate_job") as mock_term:
+                bg._kill_task_tree(task)
+                mock_term.assert_called_once_with(999)
 
     def test_foreground_behavior_unchanged(self):
         tool = CommandExecutorTool()
@@ -745,6 +769,7 @@ class TestPosixReapIntegration:
 
 
 class TestBackgroundGuidanceGuardrail:
+    @posix_only
     @pytest.mark.parametrize(
         "command,expected_cleaned",
         [
@@ -914,3 +939,124 @@ class TestReviewRegressionsPosix:
         from kader.tools.exec_commands import _detect_shell_backgrounding
 
         assert _detect_shell_backgrounding("echo hi; nohup sleep 10 &")[0] is True
+
+
+class TestWindowsJobObjectsAndGuardrail:
+    def test_fallback_uses_taskkill_when_no_job_handle(self):
+        from kader.tools import background_tasks as bg
+
+        task = SimpleNamespace(task_id="abc", pid=777, job_handle=None, process=Mock())
+        with (
+            patch("platform.system", return_value="Windows"),
+            patch.object(bg.subprocess, "run") as mock_run,
+        ):
+            bg._kill_task_tree(task)
+
+        args, _ = mock_run.call_args
+        assert args[0] == ["taskkill", "/PID", "777", "/T", "/F"]
+
+    def test_create_job_for_process_success_and_failure(self):
+        from kader.tools import background_tasks as bg
+
+        fake_k32 = Mock()
+        fake_k32.CreateJobObjectW.return_value = 4321
+        fake_k32.SetInformationJobObject.return_value = 1
+        fake_k32.AssignProcessToJobObject.return_value = 1
+
+        proc = Mock()
+        proc._handle = 111
+        with patch.object(bg, "_kernel32", return_value=fake_k32):
+            assert bg._create_job_for_process(proc) == 4321
+
+        # Assignment failure closes handle and returns None
+        fake_k32.AssignProcessToJobObject.return_value = 0
+        with patch.object(bg, "_kernel32", return_value=fake_k32):
+            assert bg._create_job_for_process(proc) is None
+            assert fake_k32.CloseHandle.called
+
+    @pytest.mark.parametrize(
+        "command,should_detect",
+        [
+            ("start /b uvicorn app:app", True),
+            ('start "dev" /b uvicorn app:app', True),
+            ("start /b", True),
+            ("Start-Process uvicorn", True),
+            ('powershell -Command "Start-Process uvicorn app:app"', True),
+            ("pwsh -c Start-Job { sleep 5 }", True),
+            ("cmd1 & cmd2", False),
+            ("echo hello && echo world", False),
+            ("echo 'start /b fake'", False),
+            ("echo start_process_as_word", False),
+        ],
+    )
+    def test_windows_guardrail_patterns(self, command, should_detect):
+        from kader.tools.exec_commands import _detect_shell_backgrounding
+
+        detected, _, _ = _detect_shell_backgrounding(command, is_windows=True)
+        assert detected is should_detect, command
+
+    def test_windows_guardrail_strips_start_wrapper_and_uses_taskkill_hint(self):
+        from kader.tools.exec_commands import _detect_shell_backgrounding
+
+        detected, _, cleaned = _detect_shell_backgrounding(
+            'start "title" /b uvicorn app:app', is_windows=True
+        )
+        assert detected is True
+        assert cleaned == "uvicorn app:app"
+
+        tool = CommandExecutorTool()
+        tool._host_os = "windows"
+        with patch("subprocess.Popen") as mock_popen:
+            out = tool.execute(command="start /b uvicorn app:app")
+        mock_popen.assert_not_called()
+        assert out.startswith("Guidance:")
+        assert "taskkill /PID <pid> /T /F" in out
+        assert "uvicorn app:app" in out
+
+
+windows_only = pytest.mark.skipif(
+    platform.system() != "Windows", reason="Windows-only integration test"
+)
+
+
+@windows_only
+class TestWindowsIntegration:
+    def test_real_spawn_log_and_taskkill_tree(self, mock_kader_home):
+        cmd = CommandExecutorTool()
+        script = "import time; print('win-ready', flush=True); time.sleep(60)"
+        command = f'"{sys.executable}" -u -c "{script}"'
+        out = cmd.execute(command=command, run_in_background=True)
+        assert "Background task started" in out, out
+        task_id = re.search(r"Task ID: (\w+)", out).group(1)
+        pid = int(re.search(r"PID: (\d+)", out).group(1))
+
+        check = CheckTaskTool()
+        try:
+            status_out = ""
+            for _ in range(50):
+                status_out = check.execute(task_id=task_id)
+                if "win-ready" in status_out:
+                    break
+                time.sleep(0.1)
+            assert "win-ready" in status_out
+            assert "Status: running" in status_out
+
+            kill_out = cmd.execute(
+                command=f"taskkill /PID {pid} /T /F", interactive=False, timeout=15
+            )
+            assert "Command executed successfully" in kill_out, kill_out
+
+            exited_out = ""
+            for _ in range(50):
+                exited_out = check.execute(task_id=task_id)
+                if "Status: exited" in exited_out:
+                    break
+                time.sleep(0.1)
+            assert "Status: exited" in exited_out
+            assert "Exit code:" in exited_out
+        finally:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )

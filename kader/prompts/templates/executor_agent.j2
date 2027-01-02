@@ -24,7 +24,7 @@ You have access to the following tools:
 {% if 'execute_command' in tools | map(attribute='name') | list %}
 
 ## Guidlines for Long-Running Commands:
-- For long-running commands (servers like FastAPI/uvicorn, watchers, test suites), always use `execute_command` with `run_in_background=True` instead of shell backgrounding (`nohup`, trailing `&`, `disown`, `tmux`, `screen`). Only tracked background tasks can be polled with `check_task`, listed with `list_tasks`, and reaped on session exit.
+- For long-running commands (servers like FastAPI/uvicorn, watchers, test suites), always use `execute_command` with `run_in_background=True` instead of shell backgrounding (`nohup`, trailing `&` on POSIX; `start /b` on Windows; PowerShell `Start-Process`). Only tracked background tasks can be polled with `check_task`, listed with `list_tasks`, and reaped on session exit. Stop with `kill -- -<pid>` (POSIX) or `taskkill /PID <pid> /T /F` (Windows).
 {% endif %}
 
 ## Your Objective

@@ -77,21 +77,50 @@ def _strip_quoted_spans(text: str) -> str:
     return "".join(out)
 
 
-def _detect_shell_backgrounding(command: str) -> tuple[bool, str, str]:
+def _detect_shell_backgrounding(
+    command: str, is_windows: bool = False
+) -> tuple[bool, str, str]:
     """Detect shell daemonization idioms in a foreground command.
 
-    Only command-position tokens (start of command or after ;, &, |, newline)
-    and unquoted trailing '&' are matched, so arguments like `grep disown f`
-    or quoted text like `echo 'tmux new'` are not flagged.
+    Only command-position tokens and (on POSIX) unquoted trailing '&' are
+    matched, so arguments like `grep disown f` or quoted text are not flagged.
+    On Windows, `&` is a command separator, never backgrounding, so trailing-`&`
+    detection is disabled there.
 
     Returns (detected, human-readable reason, suggested cleaned command).
     """
     stripped = command.strip()
     unquoted = _strip_quoted_spans(stripped)
-    start_of_segment = r"(?:^|[\n;&|])\s*"
-    reason = ""
     first = stripped.split()[0].lower() if stripped.split() else ""
+    reason = ""
+    cleaned = stripped
 
+    if is_windows:
+        start_of_segment = r"(?:^|[\n&|])\s*"
+        if re.search(
+            start_of_segment + r"start\b[^\n&|]*?\s/b(?:\s|$)", unquoted, re.I
+        ):
+            reason = "start /b"
+        elif re.search(
+            start_of_segment + r"start-(?:process|job)\b", stripped, re.I
+        ) or (
+            re.search(r"\b(?:powershell|pwsh)\b", unquoted, re.I)
+            and re.search(r"\bstart-(?:process|job)\b", stripped, re.I)
+        ):
+            # Match on `stripped` so quoted -Command "Start-Process ..." is seen.
+            reason = "PowerShell Start-Process/Start-Job"
+
+        if reason:
+            # Strip leading `start [/b] ["title"]` for a clean suggestion
+            cleaned = re.sub(r"^\s*start\s+", "", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"^/b\s+", "", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'^"[^"]*"\s+', "", cleaned)
+            cleaned = re.sub(r"^/b\s+", "", cleaned, flags=re.IGNORECASE)
+        if not reason:
+            return False, "", stripped
+        return True, reason, cleaned
+
+    start_of_segment = r"(?:^|[\n;&|])\s*"
     m = re.search(start_of_segment + r"(nohup|setsid)\b", unquoted)
     if m:
         reason = f"'{m.group(1)}'"
@@ -103,7 +132,6 @@ def _detect_shell_backgrounding(command: str) -> tuple[bool, str, str]:
         reason = "screen detach command"
 
     # Clean suggestion: strip leading nohup/setsid and trailing unquoted '&'
-    cleaned = stripped
     if first in ("nohup", "setsid"):
         cleaned = cleaned[len(first) :].lstrip()
 
@@ -175,10 +203,11 @@ class CommandExecutorTool(BaseTool[str]):
                 "Supports interactive commands that require user input. "
                 "For long-running commands (servers like FastAPI/uvicorn, watchers, "
                 "test suites), ALWAYS use run_in_background=True plus check_task "
-                "instead of shell backgrounding (nohup, trailing '&', disown, tmux, "
-                "screen) -- shell backgrounding is untracked and is refused with "
-                "guidance. To stop a background task early, run `kill -- -<pid>` "
-                "(or `kill -9 -- -<pid>` to force) with the returned PID/pgid."
+                "instead of shell backgrounding (POSIX: nohup, trailing '&', "
+                "disown, tmux, screen; Windows: start /b, Start-Process) -- shell "
+                "backgrounding is untracked and is refused with guidance. To stop "
+                "a background task early: `kill -- -<pid>` (Linux/macOS) or "
+                "`taskkill /PID <pid> /T /F` (Windows)."
             ),
             parameters=[
                 ParameterSchema(
@@ -213,11 +242,11 @@ class CommandExecutorTool(BaseTool[str]):
                         "Run detached in the background and return immediately "
                         "with a task ID, PID, and log path instead of blocking "
                         "(default False). Use this instead of shell backgrounding "
-                        "tricks like nohup, trailing '&', disown, tmux, or screen. "
-                        "Output is appended to the log file; PTY/interactive "
-                        "mode is bypassed. Supported on Linux and macOS only. "
+                        "tricks (POSIX: nohup, '&', tmux; Windows: start /b, "
+                        "Start-Process). Output goes to the log file; PTY mode "
+                        "is bypassed. Supported on Linux, macOS, and Windows. "
                         "Poll with check_task, list with list_tasks; stop early "
-                        "with `kill -- -<pid>`."
+                        "with `kill -- -<pid>` (POSIX) or `taskkill /PID <pid> /T /F` (Windows)."
                     ),
                     required=False,
                     default=False,
@@ -567,13 +596,7 @@ class CommandExecutorTool(BaseTool[str]):
         return process.returncode, "".join(captured_output).strip()
 
     def _execute_in_background(self, command: str, timeout: Any) -> str:
-        """Spawn a command detached in a new session/process group."""
-        if platform.system().lower() == "windows":
-            return (
-                "Execution Error: run_in_background is not supported on "
-                "Windows yet. Run the command in foreground instead."
-            )
-
+        """Spawn a command detached in a new session/process group (or Windows job)."""
         if timeout is None:
             max_lifetime = float(DEFAULT_BACKGROUND_LIFETIME)
         else:
@@ -595,6 +618,10 @@ class CommandExecutorTool(BaseTool[str]):
             return f"Execution Error: {str(e)}"
 
         lifetime_str = int(max_lifetime) if max_lifetime.is_integer() else max_lifetime
+        if platform.system().lower() == "windows":
+            stop_hint = f"taskkill /PID {task.pid} /T /F"
+        else:
+            stop_hint = f"kill -- -{task.pid} (or kill -9 -- -{task.pid} to force)"
         return (
             f"Background task started (task_id: {task.task_id})\n"
             f"Task ID: {task.task_id}\n"
@@ -603,8 +630,7 @@ class CommandExecutorTool(BaseTool[str]):
             f"Max lifetime: {lifetime_str} seconds\n\n"
             "The command is running detached; this turn was not blocked. "
             f'Poll status and output with check_task(task_id="{task.task_id}").\n'
-            f"To stop it early, run: kill -- -{task.pid} "
-            f"(or kill -9 -- -{task.pid} to force)."
+            f"To stop it early, run: {stop_hint}"
         )
 
     def execute(self, **kwargs: Any) -> str:
@@ -642,19 +668,22 @@ class CommandExecutorTool(BaseTool[str]):
         if run_in_background:
             return self._execute_in_background(command, kwargs.get("timeout"))
 
-        has_bg_idiom, bg_reason, cleaned_command = _detect_shell_backgrounding(command)
+        is_win = self._host_os == "windows"
+        has_bg_idiom, bg_reason, cleaned_command = _detect_shell_backgrounding(
+            command, is_windows=is_win
+        )
         if has_bg_idiom:
+            stop_hint = "taskkill /PID <pid> /T /F" if is_win else "`kill -- -<pid>`"
             return (
                 f"Guidance: shell backgrounding detected ({bg_reason}) in a "
                 "foreground command. Untracked background processes cannot be "
-                "polled with check_task, may freeze the turn (pipe held open), "
-                "and are not reaped on session exit. Re-run with background "
-                "mode instead:\n"
+                "polled with check_task, may freeze the turn, and are not reaped "
+                "on session exit. Re-run with background mode instead:\n"
                 f"  execute_command(command={cleaned_command!r}, "
                 "run_in_background=True)\n"
                 "Background tasks return a task ID, PID, and log path; poll "
                 "with check_task, list with list_tasks, and stop with "
-                "`kill -- -<pid>`."
+                f"{stop_hint}."
             )
 
         use_pty = interactive
