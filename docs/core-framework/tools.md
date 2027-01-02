@@ -111,8 +111,11 @@ out = cmd_tool.execute(
   `interactive` / PTY is bypassed entirely — stdout and stderr are appended to
   `~/.kader/memory/sessions/<session_id>/tasks/<task_id>.log` (or `.../standalone/tasks/`
   when no session ID is set).
-- **Platform support**: Linux and macOS. On Windows, `run_in_background=True`
-  returns a clear error (`not supported on Windows yet`).
+- **Platform support**: Linux, macOS, and Windows. On Linux/macOS processes run
+  with `start_new_session=True` and are killed via `os.killpg`; on Windows
+  processes spawn with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` inside a
+  Windows **Job Object** (`KILL_ON_JOB_CLOSE`), killed via `TerminateJobObject`
+  (falls back to `taskkill /PID <pid> /T /F` if job assignment fails).
 - **Max lifetime (watchdog)**: background tasks do not use the foreground 60s
   timeout. A background watchdog terminates the process group after **3600s by
   default**; pass `timeout` explicitly (e.g. `timeout=120`) to override the
@@ -125,9 +128,16 @@ out = cmd_tool.execute(
   PID/pgid with `execute_command`:
 
   ```
+  # Linux / macOS
   kill -- -<pid>       # graceful (SIGTERM)
   kill -9 -- -<pid>    # force (SIGKILL)
+
+  # Windows (hard kill of the process tree)
+  taskkill /PID <pid> /T /F
   ```
+
+  Note: on Windows, v1 stop/reap is a hard kill (no graceful console signal);
+  a terminated task reports exit code `1` (not 143/137).
 
 - **Log files**: log files are not rotated in v1. Poll them with `check_task`
   rather than reading the whole file.
@@ -144,15 +154,17 @@ running after the session ends.
   `run_in_background=True` for long-running commands, and the executor and
   command-agent prompt templates include a guideline when `execute_command`
   is in their tool list.
-- **Runtime guardrail**: when `run_in_background` is not set and a strong shell
-  backgrounding signal is detected at a command/segment start (start of the
-  command or after `;`, `&`, `|`: `nohup`/`setsid`, `disown`, `tmux new…`,
-  `screen` detach flags), or an unquoted trailing `&` is present, `execute_command`
-  **does not execute** the command. It returns a `Guidance:` message suggesting
-  the same command with `run_in_background=True` (with the idiom stripped).
-  Matching is quote-aware: quoted text (e.g. `echo 'tmux new'`), arguments
-  (e.g. `grep disown notes.txt`), `&&`, `&>file` redirections, and `tmux`/`screen`
-  subcommands other than session creation are not flagged.
+- **Runtime guardrail (platform-aware)**: when `run_in_background` is not set and
+  a shell backgrounding signal is detected at a command/segment start,
+  `execute_command` **does not execute** the command. It returns a `Guidance:`
+  message suggesting the same command with `run_in_background=True` (with the
+  wrapper stripped).
+  - POSIX: leading/segment-start `nohup`/`setsid`, `disown`, `tmux new…`,
+    `screen` detach flags, or unquoted trailing `&`. Arguments
+    (`grep disown notes.txt`), quoted text (`echo 'tmux new'`), `&&`, and `&>file`
+    are not flagged.
+  - Windows: `start /b` and PowerShell `Start-Process`/`Start-Job`. Trailing `&`
+    is **never** flagged on Windows — in `cmd.exe` it is a command separator.
 
 ### CheckTaskTool
 
@@ -174,6 +186,7 @@ result = check_tool.execute(task_id="a1b2c3d4e5f6", tail_lines=100)
   returns an `Error: Unknown background task ...` message.
 - Exit codes are reported in POSIX shell convention (`128 + signal`): e.g.
   `143 (SIGTERM)` for `kill -- -<pid>` and `137 (SIGKILL)` for `kill -9 -- -<pid>`.
+  On Windows, hard-killed tasks report exit code `1`.
   (`list_tasks` reports the same convention.)
 - Task IDs are scoped by session ID (`set_session_id`), with a `standalone`
   bucket fallback so main agents and their sub-agents can inspect each other's

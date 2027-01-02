@@ -11,7 +11,9 @@ listing tasks, and process-exit reaping helpers.
 from __future__ import annotations
 
 import atexit
+import ctypes
 import os
+import platform
 import re
 import signal
 import subprocess
@@ -28,6 +30,12 @@ from .base import BaseTool, ParameterSchema, ToolCategory
 STANDALONE_SESSION_ID = "standalone"
 DEFAULT_BACKGROUND_LIFETIME = 3600
 
+# Windows constants (plain integers so they are safe on every platform).
+_CREATE_NO_WINDOW = 0x08000000
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JobObjectExtendedLimitInformation = 9
+
 # Background-task companion tools granted by default whenever an agent gets
 # ``execute_command`` (by name or instance).
 BACKGROUND_COMPANION_TOOLS: dict[str, list[str]] = {
@@ -37,6 +45,35 @@ DEFAULT_TAIL_LINES = 50
 MAX_TAIL_LINES = 500
 MAX_LOG_TAIL_BYTES = 32768
 _REAPER_POLL_INTERVAL = 2.0
+
+
+class _JobObjectBasicLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("AffinityLimit", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [(f"c{i}", ctypes.c_uint64) for i in range(6)]
+
+
+class _JobObjectExtendedLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JobObjectBasicLimitInformation),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
 
 
 @dataclass
@@ -51,6 +88,7 @@ class BackgroundTask:
     log_path: Path
     started_at: float
     max_lifetime: float
+    job_handle: int | None = None
 
 
 # Registry is module-level because CommandExecutorTool instances are shared
@@ -110,6 +148,97 @@ def _kill_process_group(pgid: int) -> None:
         pass
 
 
+def _kernel32():
+    """Return the kernel32 handle (only ever called on Windows)."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    ]
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return k32
+
+
+def _create_job_for_process(process: subprocess.Popen) -> int | None:
+    """Create a Windows Job Object with KILL_ON_JOB_CLOSE and assign ``process``.
+
+    Returns the job handle (int) on success, or ``None`` on failure (caller
+    falls back to ``taskkill /T /F``). Only call on Windows.
+    """
+    k32 = None
+    handle: int | None = None
+    try:
+        k32 = _kernel32()
+        handle = k32.CreateJobObjectW(None, None)
+        if not handle:
+            return None
+        info = _JobObjectExtendedLimitInformation()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = k32.SetInformationJobObject(
+            ctypes.c_void_p(handle),
+            _JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            k32.CloseHandle(ctypes.c_void_p(handle))
+            return None
+        ok = k32.AssignProcessToJobObject(
+            ctypes.c_void_p(handle), ctypes.c_void_p(int(process._handle))
+        )
+        if not ok:
+            k32.CloseHandle(ctypes.c_void_p(handle))
+            return None
+        return int(handle)
+    except Exception:
+        if k32 is not None and handle:
+            try:
+                k32.CloseHandle(ctypes.c_void_p(handle))
+            except Exception:
+                pass
+        return None
+
+
+def _terminate_job(job_handle: int) -> None:
+    """Best-effort TerminateJobObject on Windows."""
+    try:
+        k32 = _kernel32()
+        k32.TerminateJobObject(ctypes.c_void_p(job_handle), 1)
+    except Exception:
+        pass
+
+
+def _taskkill_tree(pid: int) -> None:
+    """Fallback Windows kill of a process tree via ``taskkill /T /F``."""
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _kill_task_tree(task: BackgroundTask) -> None:
+    """Kill a task's whole process tree using the platform mechanism."""
+    job_handle = getattr(task, "job_handle", None)
+    if job_handle is not None:
+        _terminate_job(job_handle)
+    elif platform.system().lower() == "windows":
+        _taskkill_tree(task.pid)
+    else:
+        _kill_process_group(task.pid)
+
+
 def _reap_after_lifetime(task: BackgroundTask) -> None:
     """Daemon watchdog enforcing max lifetime and cleaning leftover children.
 
@@ -121,7 +250,7 @@ def _reap_after_lifetime(task: BackgroundTask) -> None:
     deadline = time.monotonic() + task.max_lifetime
     while True:
         if task.process.poll() is not None:
-            _kill_process_group(task.pid)
+            _kill_task_tree(task)
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -129,7 +258,7 @@ def _reap_after_lifetime(task: BackgroundTask) -> None:
         time.sleep(min(remaining, _REAPER_POLL_INTERVAL))
 
     if task.process.poll() is None:
-        _kill_process_group(task.pid)
+        _kill_task_tree(task)
 
 
 def _format_exit_code(returncode: int) -> str:
@@ -169,18 +298,31 @@ def start_background_task(
         while task_id in _TASKS.get(bucket, {}):
             task_id = uuid.uuid4().hex[:12]
 
+    is_windows = platform.system().lower() == "windows"
     log_path = _task_log_path(bucket, task_id)
     with open(log_path, "ab") as log_file:
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            executable=shell,
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        if is_windows:
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                executable=shell,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+            )
+        else:
+            process = subprocess.Popen(
+                command,
+                shell=True,
+                executable=shell,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
 
+    job_handle = _create_job_for_process(process) if is_windows else None
     task = BackgroundTask(
         task_id=task_id,
         command=command,
@@ -190,6 +332,7 @@ def start_background_task(
         log_path=log_path,
         started_at=time.time(),
         max_lifetime=max_lifetime,
+        job_handle=job_handle,
     )
 
     with _TASKS_LOCK:
@@ -272,7 +415,7 @@ def reap_all_background_tasks() -> list[BackgroundTask]:
     for task in tasks:
         try:
             if task.process.poll() is None:
-                _kill_process_group(task.pid)
+                _kill_task_tree(task)
                 reaped.append(task)
         except Exception:
             pass
@@ -295,9 +438,9 @@ class CheckTaskTool(BaseTool[str]):
                 "Check the status (running or exited with exit code) and recent "
                 "log output of a background command started with execute_command "
                 "(run_in_background=True). Returns a bounded tail of the log "
-                "(last N lines, capped in bytes). Exit codes 143 (SIGTERM) and "
-                "137 (SIGKILL) indicate the process was terminated, e.g. by "
-                "`kill -- -<pid>`."
+                "(last N lines, capped in bytes). On Linux/macOS, exit codes "
+                "143 (SIGTERM) and 137 (SIGKILL) mean it was terminated (e.g. "
+                "`kill -- -<pid>`); on Windows a terminated task has exit code 1."
             ),
             parameters=[
                 ParameterSchema(
@@ -379,8 +522,8 @@ class ListTasksTool(BaseTool[str]):
                 "List background commands started with execute_command "
                 "(run_in_background=True) for this session, showing task ID, "
                 "status (running or exited with exit code), PID, and command. "
-                "Use check_task(task_id=...) for log output, or "
-                "`kill -- -<pid>` to stop a running task."
+                "Use check_task(task_id=...) for log output. To stop a running "
+                "task: `kill -- -<pid>` (Linux/macOS) or `taskkill /PID <pid> /T /F` (Windows)."
             ),
             parameters=[],
             category=ToolCategory.UTILITY,
@@ -407,9 +550,12 @@ class ListTasksTool(BaseTool[str]):
                 short_cmd = short_cmd[:77] + "..."
             lines.append(f"- {task.task_id}: {status} | PID {task.pid} | {short_cmd}")
 
-        lines.append(
-            "Use check_task(task_id=...) for logs; stop with `kill -- -<pid>`."
+        stop_hint = (
+            "taskkill /PID <pid> /T /F"
+            if platform.system().lower() == "windows"
+            else "kill -- -<pid>"
         )
+        lines.append(f"Use check_task(task_id=...) for logs; stop with `{stop_hint}`.")
         return "\n".join(lines)
 
     async def aexecute(self, **kwargs: Any) -> str:
